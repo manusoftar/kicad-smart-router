@@ -196,6 +196,24 @@ fn impossible_board_leaves_everything_unchanged() {
 }
 
 #[test]
+fn a_part_with_nowhere_to_go_stays_and_the_rest_is_optimized() {
+    let mut d = chain(12, scattered);
+    // R0 sits on a locked part in the middle and is too big to avoid it anywhere on the board.
+    d.footprints[0].courtyard = vec![pt(-25, -25), pt(25, -25), pt(25, 25), pt(-25, 25)];
+    d.footprints[0].position = pt(30, 30);
+    d.footprints[1].locked = true;
+    d.footprints[1].position = pt(30, 30);
+    let s = run(&d, &cfg(1));
+    assert_eq!(s.placements[0].position, pt(30, 30));
+    assert!(
+        s.diagnostics.iter().any(|m| m.ends_with(": R0")),
+        "{:?}",
+        s.diagnostics
+    );
+    assert_all_legal(&d, &s);
+}
+
+#[test]
 fn unlocked_copper_removed_only_when_something_moves() {
     let mut d = chain(12, scattered);
     let mut loose = track("n0", 1);

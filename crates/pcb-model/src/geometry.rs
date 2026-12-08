@@ -11,7 +11,8 @@
 use crate::design::{Design, Footprint, Pad, PadShape, Side};
 use crate::solution::{Placement, Solution, Violation, ViolationCode};
 use pcb_geom::{
-    Nm, Point, Rect, polygon_strictly_inside, polygons_intersect, rotate, segment_intersects_rect,
+    Nm, Point, Rect, polygon_strictly_inside, polygons_closer_than, polygons_intersect, rotate,
+    segment_intersects_rect, signed_area2,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -106,15 +107,50 @@ pub fn placed_courtyard(f: &Footprint, pose: &Pose) -> Vec<Point> {
         .to_polygon()
 }
 
+/// A placed pad as seen by other footprints.
+#[derive(Debug, Clone)]
+pub struct PlacedPad {
+    pub rect: Rect,
+    /// The pad's own outline, tighter than `rect` on rotated parts.
+    pub outline: Vec<Point>,
+    pub layers: Vec<u16>,
+}
+
+impl PlacedPad {
+    fn new(pad: &Pad, pose: &Pose) -> Self {
+        let local = match &pad.shape {
+            PadShape::Polygon { points } if points.len() >= 3 => points.clone(),
+            shape => pad_shape_rect(shape).to_polygon(),
+        };
+        let outline: Vec<Point> = local
+            .iter()
+            .map(|&p| pose.to_board(p + pad.offset))
+            .collect();
+        PlacedPad {
+            rect: Rect::bounding(&outline).expect("pad outline is not empty"),
+            outline,
+            layers: pad.layers.clone(),
+        }
+    }
+
+    fn translated(&self, by: Point) -> Self {
+        PlacedPad {
+            rect: self.rect.translate(by),
+            outline: self.outline.iter().map(|&p| p + by).collect(),
+            layers: self.layers.clone(),
+        }
+    }
+}
+
 /// Everything about a placed footprint that matters for footprint-to-footprint conflicts.
 #[derive(Debug, Clone)]
 pub struct PlacedShape {
     pub courtyard: Vec<Point>,
-    /// Pad boxes with their copper layers, in the footprint's pad order.
-    pub pads: Vec<(Rect, Vec<u16>)>,
+    /// In the footprint's pad order.
+    pub pads: Vec<PlacedPad>,
     pub side: Side,
-    /// Has a drilled pad: its leads or holes occupy both sides of the board.
-    pub through_hole: bool,
+    /// Boxes of the drilled holes: their leads or openings reach both sides of the board.
+    pub holes: Vec<Rect>,
     /// Box around the courtyard and all pads.
     pub bounds: Rect,
 }
@@ -122,19 +158,24 @@ pub struct PlacedShape {
 impl PlacedShape {
     pub fn new(f: &Footprint, pose: &Pose) -> Self {
         let courtyard = placed_courtyard(f, pose);
-        let pads: Vec<(Rect, Vec<u16>)> = f
-            .pads
-            .iter()
-            .map(|p| (placed_pad_rect(p, pose), p.layers.clone()))
-            .collect();
+        let pads: Vec<PlacedPad> = f.pads.iter().map(|p| PlacedPad::new(p, pose)).collect();
         let mut pts = courtyard.clone();
-        pts.extend(pads.iter().flat_map(|(r, _)| [r.min, r.max]));
+        pts.extend(pads.iter().flat_map(|p| [p.rect.min, p.rect.max]));
         PlacedShape {
             bounds: Rect::bounding(&pts).expect("courtyard is never empty"),
             courtyard,
             pads,
             side: pose.side,
-            through_hole: f.pads.iter().any(|p| p.drill.is_some()),
+            holes: f
+                .pads
+                .iter()
+                .filter_map(|p| {
+                    let d = p.drill?;
+                    let c = pose.to_board(p.offset);
+                    let r = Rect { min: c, max: c };
+                    Some(r.inflate(d / 2))
+                })
+                .collect(),
         }
     }
 
@@ -142,33 +183,44 @@ impl PlacedShape {
     pub fn translated(&self, by: Point) -> Self {
         PlacedShape {
             courtyard: self.courtyard.iter().map(|&p| p + by).collect(),
-            pads: self
-                .pads
-                .iter()
-                .map(|(r, l)| (r.translate(by), l.clone()))
-                .collect(),
+            pads: self.pads.iter().map(|p| p.translated(by)).collect(),
             side: self.side,
-            through_hole: self.through_hole,
+            holes: self.holes.iter().map(|h| h.translate(by)).collect(),
             bounds: self.bounds.translate(by),
         }
     }
 }
 
-/// Two footprints conflict when their courtyards touch (same side, or either is through-hole),
-/// or any two of their pads on a shared copper layer are closer than `clearance`.
+/// Two footprints conflict when their courtyards touch on the same side, when on opposite sides a
+/// hole of one falls inside the other's courtyard (KiCad's `pth_inside_courtyard`), or when any
+/// two of their pads on a shared copper layer are closer than `clearance`.
 pub fn shapes_conflict(a: &PlacedShape, b: &PlacedShape, clearance: Nm) -> bool {
     if !a.bounds.inflate(clearance).intersects(&b.bounds) {
         return false;
     }
-    let courtyards_matter = a.side == b.side || a.through_hole || b.through_hole;
-    if courtyards_matter && polygons_intersect(&a.courtyard, &b.courtyard) {
-        return true;
+    // A zero-area courtyard (a logo with no pads) occupies no space.
+    if signed_area2(&a.courtyard) != 0 && signed_area2(&b.courtyard) != 0 {
+        let hole_inside = |holes: &[Rect], courtyard: &[Point]| {
+            holes
+                .iter()
+                .any(|h| polygons_intersect(&h.to_polygon(), courtyard))
+        };
+        let clash = if a.side == b.side {
+            polygons_intersect(&a.courtyard, &b.courtyard)
+        } else {
+            hole_inside(&a.holes, &b.courtyard) || hole_inside(&b.holes, &a.courtyard)
+        };
+        if clash {
+            return true;
+        }
     }
-    a.pads.iter().any(|(ra, la)| {
-        let grown = ra.inflate(clearance - 1);
-        b.pads
-            .iter()
-            .any(|(rb, lb)| grown.intersects(rb) && la.iter().any(|l| lb.contains(l)))
+    a.pads.iter().any(|pa| {
+        let grown = pa.rect.inflate(clearance - 1);
+        b.pads.iter().any(|pb| {
+            grown.intersects(&pb.rect)
+                && pa.layers.iter().any(|l| pb.layers.contains(l))
+                && polygons_closer_than(&pa.outline, &pb.outline, clearance)
+        })
     })
 }
 

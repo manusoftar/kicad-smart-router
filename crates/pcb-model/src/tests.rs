@@ -329,6 +329,50 @@ mod placement {
     }
 
     #[test]
+    fn footprint_without_courtyard_or_pads_occupies_no_space() {
+        let mut d = single_sided_design();
+        d.footprints[1].courtyard.clear();
+        d.footprints[1].pads.clear();
+        assert_eq!(codes(&d, &moved(&d, "u1", 30, 10, 0)), vec![]);
+    }
+
+    #[test]
+    fn opposite_sides_conflict_only_through_holes() {
+        let d = single_sided_design();
+        let shape = |side, x_mm, drilled: bool| {
+            let mut f = d.footprints[0].clone();
+            if !drilled {
+                f.pads.iter_mut().for_each(|p| {
+                    p.drill = None;
+                    p.layers = vec![if side == Side::Front { 0 } else { 1 }];
+                });
+            }
+            let pose = Pose {
+                position: pt(x_mm, 10),
+                rotation_mdeg: 0,
+                side,
+            };
+            PlacedShape::new(&f, &pose)
+        };
+        let smd_back = shape(Side::Back, 10, false);
+        // SMD under SMD on the other side: fine, even fully overlapped.
+        assert!(!shapes_conflict(
+            &shape(Side::Front, 10, false),
+            &smd_back,
+            0
+        ));
+        // A through-hole part whose holes land in the other courtyard: conflict.
+        assert!(shapes_conflict(&shape(Side::Front, 10, true), &smd_back, 0));
+        // Courtyards overlap (2 mm) but every hole is outside the other courtyard: fine.
+        assert!(!shapes_conflict(
+            &shape(Side::Front, 14, false),
+            &smd_back,
+            0
+        ));
+        assert!(shapes_conflict(&shape(Side::Back, 14, false), &smd_back, 0));
+    }
+
+    #[test]
     fn placement_violation_downgrades_complete() {
         let d = single_sided_design();
         let mut s = moved(&d, "u1", 28, 10, 0);

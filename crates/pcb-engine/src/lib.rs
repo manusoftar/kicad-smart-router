@@ -12,7 +12,7 @@ mod world;
 use pcb_model::{
     Config, Design, DesignError, Placement, Solution, Status, Unrouted, finalize, validate_design,
 };
-use place::{Control, Unplaceable, anneal, default_moves, legalize};
+use place::{Control, Unplaceable, anneal, default_moves, legalize_or_keep};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use world::{Fixed, State, World};
@@ -58,7 +58,7 @@ pub fn optimize(
         return Err(EngineError::Cancelled);
     }
 
-    let world = World::new(design);
+    let mut world = World::new(design);
     let mut diagnostics = vec!["placement only: routing is not implemented yet".to_string()];
     for (why, text) in [
         (Fixed::Locked, "locked"),
@@ -88,7 +88,7 @@ pub fn optimize(
     let before = world.total_hpwl(&original);
 
     progress("legalize", Some(0.0), "making the layout legal".into());
-    let state = match legalize(&world) {
+    let state = match legalize_or_keep(&mut world) {
         Err(Unplaceable(i)) => {
             diagnostics.push(format!(
                 "no legal position found for {}: layout left unchanged",
@@ -97,6 +97,19 @@ pub fn optimize(
             original.clone()
         }
         Ok((layout, relocated)) => {
+            let crowded: Vec<&str> = world
+                .parts
+                .iter()
+                .zip(&design.footprints)
+                .filter(|(p, _)| p.fixed == Some(Fixed::Crowded))
+                .map(|(_, f)| f.reference.as_str())
+                .collect();
+            if !crowded.is_empty() {
+                diagnostics.push(format!(
+                    "kept in place although it conflicts, no legal spot found: {}",
+                    crowded.join(", ")
+                ));
+            }
             if !relocated.is_empty() {
                 diagnostics.push(format!(
                     "{} footprint(s) were in an illegal position and had to move",

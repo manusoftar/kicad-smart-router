@@ -5,8 +5,8 @@
 //! (Spike 3 found RUDY ranks placements worse than plain HPWL, so it is not used here.)
 
 use crate::rng::Rng;
-use crate::world::{Occupancy, State, World};
-use pcb_geom::{Nm, Point, Rect};
+use crate::world::{Fixed, Occupancy, State, World};
+use pcb_geom::{Containment, Nm, Point, Rect, point_in_polygon};
 
 /// Moved footprints land on this grid.
 const GRID: Nm = 100_000;
@@ -33,9 +33,26 @@ pub struct Layout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unplaceable(pub usize);
 
+/// [`legalize`], but a part that was on the board and fits nowhere else stays exactly where the
+/// designer put it (and is marked fixed) instead of failing the whole layout.
+pub fn legalize_or_keep(world: &mut World) -> Result<(Layout, Vec<usize>), Unplaceable> {
+    loop {
+        match legalize(world) {
+            Err(Unplaceable(i))
+                if point_in_polygon(world.parts[i].origin, &world.design.board.outline)
+                    != Containment::Outside =>
+            {
+                // Each retry fixes one more part, so this terminates.
+                world.parts[i].fixed = Some(Fixed::Crowded);
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Keep every part that is already legal where it is; move the others to the legal spot closest
 /// to what they connect to. Fails with the first part that fits nowhere.
-pub fn legalize(world: &World) -> Result<(Layout, Vec<usize>), Unplaceable> {
+fn legalize(world: &World) -> Result<(Layout, Vec<usize>), Unplaceable> {
     let n = world.parts.len();
     let clearance = world.design.constraints.min_clearance;
     let mut state: Vec<State> = (0..n).map(|i| world.initial_state(i)).collect();

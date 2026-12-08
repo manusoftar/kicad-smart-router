@@ -261,6 +261,31 @@ pub fn polygons_intersect(a: &[Point], b: &[Point]) -> bool {
         || point_in_polygon(b[0], a) != Containment::Outside
 }
 
+/// Distance from `p` to the closed segment `a-b`, in nm.
+fn point_segment_distance(p: Point, a: Point, b: Point) -> f64 {
+    let (px, py) = ((p.x - a.x) as f64, (p.y - a.y) as f64);
+    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        ((px * dx + py * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (px - t * dx).hypot(py - t * dy)
+}
+
+/// The closed polygons touch, or come closer than `d` to each other.
+pub fn polygons_closer_than(a: &[Point], b: &[Point], d: Nm) -> bool {
+    if polygons_intersect(a, b) {
+        return true;
+    }
+    let near = |from: &[Point], to: &[Point]| {
+        from.iter()
+            .any(|&p| edges(to).any(|(q, r)| point_segment_distance(p, q, r) < d as f64))
+    };
+    near(a, b) || near(b, a)
+}
+
 /// `inner` lies strictly inside `outer`: no shared boundary point at all.
 pub fn polygon_strictly_inside(inner: &[Point], outer: &[Point]) -> bool {
     let (Some(ri), Some(ro)) = (Rect::bounding(inner), Rect::bounding(outer)) else {
@@ -416,6 +441,18 @@ mod tests {
         assert!(!polygon_strictly_inside(&bar, &u));
         let ok = vec![p(1, 1), p(9, 1), p(9, 3), p(1, 3)];
         assert!(polygon_strictly_inside(&ok, &u));
+    }
+
+    #[test]
+    fn polygon_proximity() {
+        let a = square(0, 0, 10);
+        assert!(polygons_closer_than(&a, &square(13, 0, 5), 4));
+        assert!(!polygons_closer_than(&a, &square(13, 0, 5), 3)); // exactly 3 apart
+        // Two diamonds whose bounding boxes overlap while the shapes stay apart.
+        let d1 = vec![p(0, 10), p(10, 0), p(20, 10), p(10, 20)];
+        let d2: Vec<Point> = d1.iter().map(|&q| q + p(14, 14)).collect();
+        assert!(!polygons_closer_than(&d1, &d2, 2));
+        assert!(polygons_closer_than(&d1, &d2, 9));
     }
 
     #[test]

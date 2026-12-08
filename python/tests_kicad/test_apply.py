@@ -232,6 +232,7 @@ def test_real_placement_applies_through_the_drc_gate_and_undoes(session, tmp_pat
     assert res.summary.footprints_changed > 0 and res.summary.stale_zones == 1
     # Moving parts must not create shorts or overlaps.
     for kind in ("clearance", "shorting_items", "courtyards_overlap", "hole_clearance",
+                 "pth_inside_courtyard", "npth_inside_courtyard",
                  "copper_edge_clearance", "solder_mask_bridge"):
         assert res.drc_after.errors_by_type.get(kind, 0) <= \
             res.drc_before.errors_by_type.get(kind, 0), kind

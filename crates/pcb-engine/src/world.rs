@@ -35,6 +35,8 @@ pub enum Fixed {
     LockedCopper,
     /// Straddles the board outline: almost certainly an intentional edge connector.
     Overhang,
+    /// Already conflicts where it is, and there is nowhere legal to put it.
+    Crowded,
 }
 
 #[derive(Debug, Clone)]
@@ -198,7 +200,7 @@ impl<'a> World<'a> {
             if !shape
                 .pads
                 .iter()
-                .all(|(r, _)| self.inside_outline(&r.inflate(c.edge_clearance)))
+                .all(|p| self.inside_outline(&p.rect.inflate(c.edge_clearance)))
             {
                 return false;
             }
@@ -211,17 +213,17 @@ impl<'a> World<'a> {
                 && shape
                     .pads
                     .iter()
-                    .any(|(r, _)| polygons_intersect(&r.to_polygon(), &k.polygon))
+                    .any(|p| polygons_intersect(&p.rect.to_polygon(), &k.polygon))
             {
                 return false;
             }
         }
         if !self.obstacles.is_empty() {
-            for (pad, (r, _)) in f.pads.iter().zip(&shape.pads) {
+            for (pad, placed) in f.pads.iter().zip(&shape.pads) {
                 if self
                     .obstacles
                     .iter()
-                    .any(|o| pad_hits_copper(pad, r, o, c.min_clearance))
+                    .any(|o| pad_hits_copper(pad, &placed.rect, o, c.min_clearance))
                 {
                     return false;
                 }

@@ -303,7 +303,9 @@ def _courtyard(items, pads, origin, deg, back, report, fp) -> List[m.Point]:
             xs.append(p.offset.x)
             ys.append(p.offset.y)
     if not xs:
-        raise ExtractionError(f"footprint {ref} has neither a courtyard nor pads")
+        # Logos and drawings: nothing electrical or mechanical to collide with.
+        report.warnings.append(f"{ref}: no courtyard and no pads; it occupies no space")
+        return []
     c = FALLBACK_COURTYARD_MARGIN
     x0, x1, y0, y1 = min(xs) - c, max(xs) + c, min(ys) - c, max(ys) + c
     return [m.Point(x0, y0), m.Point(x1, y0), m.Point(x1, y1), m.Point(x0, y1)]
