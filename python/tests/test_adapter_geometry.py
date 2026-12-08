@@ -99,14 +99,17 @@ def test_rounded_rectangle_closes_with_arcs():
     assert inner == [] and len(outer) > 8
 
 
-def test_drc_gate_for_placement_only_results():
+def test_drc_gate_depends_on_what_the_result_declares():
     from kicad_adapter.drc import DrcReport
 
     before = DrcReport({"clearance": 1}, 10, {"clearance": 1})
     after = DrcReport({"clearance": 1, "silk_overlap": 5, "starved_thermal": 2}, 30,
                       {"clearance": 1, "starved_thermal": 2})
-    assert after.regressions_vs(before, placement_only=True) == {}
+    assert after.regressions_vs(before, errors_only=True, unrouted_expected=True) == {}
+    assert after.regressions_vs(before, errors_only=True) == {
+        "starved_thermal": 2, "unconnected": 20}
     assert after.regressions_vs(before) == {
         "silk_overlap": 5, "starved_thermal": 2, "unconnected": 20}
     shorted = DrcReport({"clearance": 3}, 10, {"clearance": 3})
-    assert shorted.regressions_vs(before, placement_only=True) == {"clearance": 2}
+    assert shorted.regressions_vs(before, errors_only=True, unrouted_expected=True) == {
+        "clearance": 2}

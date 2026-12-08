@@ -30,16 +30,18 @@ class DrcReport:
     def violations(self) -> int:
         return sum(self.by_type.values())
 
-    def regressions_vs(self, before: DrcReport, placement_only: bool = False) -> Dict[str, int]:
+    def regressions_vs(self, before: DrcReport, errors_only: bool = False,
+                       unrouted_expected: bool = False) -> Dict[str, int]:
         """Types whose count increased (including new ones), plus ``unconnected``.
 
-        ``placement_only`` is for results that move parts and route nothing: only *errors* count,
-        and the ones that merely say "not routed yet" are expected, not regressions."""
-        now = self.errors_by_type if placement_only else self.by_type
-        was = before.errors_by_type if placement_only else before.by_type
+        ``errors_only``: ignore warnings (moving parts always shuffles silkscreen warnings).
+        ``unrouted_expected``: the result declares unrouted nets, so unconnected items and the
+        errors that merely follow from missing copper are not regressions."""
+        now = self.errors_by_type if errors_only else self.by_type
+        was = before.errors_by_type if errors_only else before.by_type
         worse = {t: n - was.get(t, 0) for t, n in now.items()
-                 if n > was.get(t, 0) and not (placement_only and t in UNROUTED_ERRORS)}
-        if not placement_only and self.unconnected > before.unconnected:
+                 if n > was.get(t, 0) and not (unrouted_expected and t in UNROUTED_ERRORS)}
+        if not unrouted_expected and self.unconnected > before.unconnected:
             worse["unconnected"] = self.unconnected - before.unconnected
         return worse
 

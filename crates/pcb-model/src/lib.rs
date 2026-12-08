@@ -4,6 +4,7 @@
 pub mod design;
 pub mod geometry;
 pub mod protocol;
+pub mod routing;
 pub mod solution;
 pub mod validate;
 pub mod verify;

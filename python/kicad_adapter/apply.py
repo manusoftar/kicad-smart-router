@@ -258,8 +258,8 @@ def apply_solution(
     drc_after = None
     if check_drc:
         drc_after = run_drc(board, kicad_cli, refill_zones=True)
-        placement_only = solution.status == "incomplete" and not solution.routes
-        worse = drc_after.regressions_vs(drc_before, placement_only=placement_only)
+        worse = drc_after.regressions_vs(drc_before, errors_only=bool(changed),
+                                         unrouted_expected=solution.status == "incomplete")
         if worse:
             try:
                 rollback(f"DRC regressed after applying ({worse})")

@@ -262,7 +262,7 @@ pub fn polygons_intersect(a: &[Point], b: &[Point]) -> bool {
 }
 
 /// Distance from `p` to the closed segment `a-b`, in nm.
-fn point_segment_distance(p: Point, a: Point, b: Point) -> f64 {
+pub fn point_segment_distance(p: Point, a: Point, b: Point) -> f64 {
     let (px, py) = ((p.x - a.x) as f64, (p.y - a.y) as f64);
     let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
     let len2 = dx * dx + dy * dy;
@@ -272,6 +272,27 @@ fn point_segment_distance(p: Point, a: Point, b: Point) -> f64 {
         0.0
     };
     (px - t * dx).hypot(py - t * dy)
+}
+
+/// Distance between the closed segments `a-b` and `c-d` (0 when they touch).
+pub fn segment_distance(a: Point, b: Point, c: Point, d: Point) -> f64 {
+    if segments_intersect(a, b, c, d) {
+        return 0.0;
+    }
+    point_segment_distance(a, c, d)
+        .min(point_segment_distance(b, c, d))
+        .min(point_segment_distance(c, a, b))
+        .min(point_segment_distance(d, a, b))
+}
+
+/// Distance from the segment `a-b` to the closed polygon (0 when touching or inside).
+pub fn segment_polygon_distance(a: Point, b: Point, poly: &[Point]) -> f64 {
+    if point_in_polygon(a, poly) != Containment::Outside {
+        return 0.0;
+    }
+    edges(poly)
+        .map(|(c, d)| segment_distance(a, b, c, d))
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// The closed polygons touch, or come closer than `d` to each other.
@@ -453,6 +474,16 @@ mod tests {
         let d2: Vec<Point> = d1.iter().map(|&q| q + p(14, 14)).collect();
         assert!(!polygons_closer_than(&d1, &d2, 2));
         assert!(polygons_closer_than(&d1, &d2, 9));
+    }
+
+    #[test]
+    fn distances() {
+        assert_eq!(segment_distance(p(0, 0), p(10, 0), p(0, 3), p(10, 3)), 3.0);
+        assert_eq!(segment_distance(p(0, 0), p(10, 0), p(5, -5), p(5, 5)), 0.0);
+        assert_eq!(segment_distance(p(0, 0), p(0, 0), p(3, 4), p(3, 4)), 5.0);
+        let s = square(10, 0, 10);
+        assert_eq!(segment_polygon_distance(p(0, 5), p(6, 5), &s), 4.0);
+        assert_eq!(segment_polygon_distance(p(12, 5), p(14, 5), &s), 0.0);
     }
 
     #[test]

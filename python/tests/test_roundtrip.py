@@ -42,14 +42,13 @@ def test_engine_version_matches_host():
     assert v["schema_version"] == po.SCHEMA_VERSION
 
 
-def test_placement_only_engine_is_honest():
+def test_engine_places_and_routes():
     events = []
     sol = po.Optimizer(po.Config(seed=5)).optimize(
         make_design(), on_progress=lambda *a: events.append(a))
-    assert sol.status == "incomplete"
-    assert not sol.is_complete
-    assert not sol.routes
-    assert {u.net for u in sol.unrouted} == {"n1", "n2"}
+    assert sol.is_complete, (sol.unrouted, sol.diagnostics)
+    assert {r["net"] for r in sol.routes} == {"n1", "n2"}
+    assert all(t["layer"] == 1 and not r["vias"] for r in sol.routes for t in r["tracks"])
     assert sol.seed == 5
     assert [p.footprint for p in sol.placements] == ["u1", "u2"]
     locked = sol.placements[1]
@@ -64,7 +63,7 @@ def test_invalid_single_sided_design_raises():
 
 def test_double_sided_with_vias_is_accepted():
     sol = po.Optimizer().optimize(make_design(single_sided=False, allow_vias=True))
-    assert sol.status == "incomplete"
+    assert sol.is_complete
 
 
 def test_cancel_before_start_raises_cancelled():
@@ -76,7 +75,13 @@ def test_cancel_before_start_raises_cancelled():
         sol = po.Optimizer().optimize(make_design(), cancel=ev)
     except po.Cancelled:
         return
-    assert sol.status == "incomplete"
+    assert sol.status == "complete"
+
+
+def test_routing_can_be_switched_off():
+    sol = po.Optimizer(po.Config(routing=False)).optimize(make_design())
+    assert sol.status == "incomplete" and not sol.routes
+    assert {u.net for u in sol.unrouted} == {"n1", "n2"}
 
 
 def test_missing_explicit_engine_is_reported_not_silently_replaced():
@@ -112,4 +117,4 @@ def test_eof_without_cancel_still_runs():
     out = subprocess.run([exe, "optimize"], input=json.dumps(req) + "\n",
                          capture_output=True, text=True)
     last = json.loads(out.stdout.splitlines()[-1])
-    assert last["type"] == "result" and last["solution"]["status"] == "incomplete"
+    assert last["type"] == "result" and last["solution"]["status"] == "complete"

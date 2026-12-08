@@ -60,6 +60,7 @@ pub fn single_sided_design() -> Design {
         },
         constraints: Constraints {
             min_track_width: 250_000,
+            track_width: None,
             min_clearance: 200_000,
             via_diameter: 800_000,
             via_drill: 400_000,

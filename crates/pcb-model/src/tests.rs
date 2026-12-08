@@ -102,17 +102,68 @@ fn track_on_other_layer_in_single_sided_is_a_violation() {
     );
 }
 
+/// A path of track segments through the given points (mm), on layer 1.
+fn path(net: &str, points: &[(i64, i64)]) -> Route {
+    let tracks = points
+        .windows(2)
+        .map(|w| {
+            let mut t = track(net, 1);
+            (t.start, t.end) = (pt(w[0].0, w[0].1), pt(w[1].0, w[1].1));
+            t
+        })
+        .collect();
+    Route {
+        net: net.into(),
+        tracks,
+        vias: vec![],
+    }
+}
+
+fn routed_solution(d: &Design) -> Solution {
+    let mut s = empty_solution(d, Status::Complete);
+    s.routes = vec![
+        path("n1", &[(8, 10), (8, 15), (28, 15), (28, 10)]),
+        path("n2", &[(12, 10), (12, 6), (32, 6), (32, 10)]),
+    ];
+    s
+}
+
 #[test]
 fn clean_complete_solution_stays_complete() {
     let d = single_sided_design();
-    let mut s = empty_solution(&d, Status::Complete);
-    s.routes.push(Route {
-        net: "n1".into(),
-        tracks: vec![track("n1", 1)],
-        vias: vec![],
-    });
+    let s = routed_solution(&d);
     assert_eq!(verify_solution(&d, &s), vec![]);
     assert_eq!(finalize(&d, s).status, Status::Complete);
+}
+
+#[test]
+fn routed_copper_is_judged_from_geometry() {
+    let d = single_sided_design();
+    let codes = |s: &Solution| {
+        let mut c: Vec<ViolationCode> = verify_solution(&d, s).iter().map(|v| v.code).collect();
+        c.dedup();
+        c
+    };
+    // Claimed complete with a gap in the net.
+    let mut s = routed_solution(&d);
+    s.routes[0].tracks.remove(1);
+    assert_eq!(codes(&s), vec![ViolationCode::NetNotConnected]);
+    // Crossing another net's track.
+    let mut s = routed_solution(&d);
+    s.routes[1] = path("n2", &[(12, 10), (12, 20), (32, 20), (32, 10)]);
+    assert!(codes(&s).contains(&ViolationCode::Clearance));
+    // Running over another net's pad.
+    let mut s = routed_solution(&d);
+    s.routes[0] = path("n1", &[(8, 10), (28, 10)]);
+    assert!(codes(&s).contains(&ViolationCode::Clearance));
+    // Too close to the edge.
+    let mut s = routed_solution(&d);
+    s.routes[0] = path("n1", &[(8, 10), (8, 30), (28, 30), (28, 10)]);
+    assert!(codes(&s).contains(&ViolationCode::EdgeClearance));
+    // Too thin.
+    let mut s = routed_solution(&d);
+    s.routes[0].tracks[0].width = 10_000;
+    assert!(codes(&s).contains(&ViolationCode::TrackTooNarrow));
 }
 
 #[test]
@@ -299,6 +350,8 @@ mod placement {
             polygon: vec![pt(5, 18), pt(15, 18), pt(15, 25), pt(5, 25)],
             no_components: true,
             no_copper: false,
+            no_tracks: false,
+            layers: None,
         });
         assert!(codes(&d, &moved(&d, "u1", 10, 20, 0)).contains(&ViolationCode::InKeepout));
     }

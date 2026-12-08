@@ -46,6 +46,18 @@ pub struct Keepout {
     pub polygon: Vec<Point>,
     pub no_components: bool,
     pub no_copper: bool,
+    /// No tracks or vias.
+    #[serde(default)]
+    pub no_tracks: bool,
+    /// Copper layers `no_copper` and `no_tracks` apply to; `None` = all.
+    #[serde(default)]
+    pub layers: Option<Vec<LayerId>>,
+}
+
+impl Keepout {
+    pub fn covers_layer(&self, layer: LayerId) -> bool {
+        self.layers.as_ref().is_none_or(|l| l.contains(&layer))
+    }
 }
 
 /// Manufacturing mode. Treated as a hard constraint everywhere downstream.
@@ -68,6 +80,9 @@ pub enum BoardMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Constraints {
     pub min_track_width: Nm,
+    /// Width to route with (the default netclass's). `None` = `min_track_width`.
+    #[serde(default)]
+    pub track_width: Option<Nm>,
     pub min_clearance: Nm,
     pub via_diameter: Nm,
     pub via_drill: Nm,
@@ -185,6 +200,16 @@ pub struct Config {
     pub budget: Budget,
     #[serde(default)]
     pub threads: Option<usize>,
+    /// Move footprints. Off = route the layout exactly as it is.
+    #[serde(default = "yes")]
+    pub placement: bool,
+    /// Route the nets. Off = placement only.
+    #[serde(default = "yes")]
+    pub routing: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

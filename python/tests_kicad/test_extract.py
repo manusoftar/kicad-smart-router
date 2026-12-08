@@ -15,7 +15,8 @@ def test_extracts_a_real_board_and_engine_accepts_it(session):
     assert len(d.board.outline) >= 4
     assert d.constraints.min_clearance >= 200_000
     # The real engine validates the extracted design (a structural check on real data).
-    sol = po.Optimizer().optimize(d)
+    assert d.constraints.track_width >= d.constraints.min_track_width
+    sol = po.Optimizer(po.Config(routing=False)).optimize(d)
     assert sol.status == "incomplete"
     assert len(sol.placements) == 114
 

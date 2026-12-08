@@ -225,7 +225,7 @@ def test_single_sided_mode_is_enforced_end_to_end(session):
 def test_real_placement_applies_through_the_drc_gate_and_undoes(session, tmp_path):
     ex = extract_design(session.board)
     before = BoardSnapshot.take(session.board).digest()
-    sol = po.Optimizer(po.Config(seed=1)).optimize(ex.design)
+    sol = po.Optimizer(po.Config(seed=1, routing=False)).optimize(ex.design)
     assert sol.status == "incomplete" and not sol.routes
     res = apply_solution(session.kicad, session.board, ex, sol, confirm=yes,
                          backup_dir=tmp_path, check_drc=True)
@@ -236,6 +236,27 @@ def test_real_placement_applies_through_the_drc_gate_and_undoes(session, tmp_pat
                  "copper_edge_clearance", "solder_mask_bridge"):
         assert res.drc_after.errors_by_type.get(kind, 0) <= \
             res.drc_before.errors_by_type.get(kind, 0), kind
+    session.kicad.run_action("common.Interactive.undo")
+    time.sleep(0.5)
+    assert BoardSnapshot.take(session.board).digest() == before
+
+
+def test_real_placement_and_routing_passes_kicad_drc(session, tmp_path):
+    ex = extract_design(session.board)
+    before = BoardSnapshot.take(session.board).digest()
+    sol = po.Optimizer(po.Config(seed=1)).optimize(ex.design)
+    assert sol.status in ("complete", "incomplete"), sol.diagnostics
+    assert len(sol.unrouted) <= 4, sol.unrouted  # 81 nets
+    res = apply_solution(session.kicad, session.board, ex, sol, confirm=yes,
+                         backup_dir=tmp_path, check_drc=True)
+    assert res.summary.tracks_added > 0
+    # KiCad's own checker agrees: no shorts, no clearance problems.
+    for kind in ("clearance", "shorting_items", "tracks_crossing", "hole_clearance",
+                 "copper_edge_clearance", "track_width", "annular_width", "hole_to_hole",
+                 "courtyards_overlap", "pth_inside_courtyard", "solder_mask_bridge"):
+        assert res.drc_after.errors_by_type.get(kind, 0) <= \
+            res.drc_before.errors_by_type.get(kind, 0), kind
+    assert res.drc_after.unconnected < res.drc_before.unconnected // 10
     session.kicad.run_action("common.Interactive.undo")
     time.sleep(0.5)
     assert BoardSnapshot.take(session.board).digest() == before

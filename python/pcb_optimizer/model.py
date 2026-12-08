@@ -62,6 +62,8 @@ class Keepout:
     polygon: List[Point]
     no_components: bool = True
     no_copper: bool = False
+    no_tracks: bool = False
+    layers: Optional[List[int]] = None  # copper layers it applies to; None = all
 
 
 @dataclass
@@ -82,6 +84,7 @@ class Constraints:
     edge_clearance: int
     allow_vias: bool = False
     allow_jumpers: bool = False
+    track_width: Optional[int] = None  # width to route with; None = min_track_width
 
 
 @dataclass
@@ -176,6 +179,8 @@ class Config:
     deterministic: bool = False
     budget: Budget = field(default_factory=Budget)
     threads: Optional[int] = None
+    placement: bool = True  # False = route the layout exactly as it is
+    routing: bool = True  # False = placement only
 
 
 # ---- results -------------------------------------------------------------------------------

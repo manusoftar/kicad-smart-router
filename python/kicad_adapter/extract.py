@@ -17,7 +17,7 @@ from kipy.board_types import BoardLayer, ViaType
 from pcb_optimizer import model as m
 
 from .outline import OutlineError, arc_points, split_outline
-from .snapshot import BoardSnapshot
+from .snapshot import BoardSnapshot, is_teardrop
 from .transform import board_to_local
 
 COPPER_LAYERS = {int(BoardLayer.BL_F_Cu), int(BoardLayer.BL_B_Cu)} | set(range(4, 34))
@@ -110,7 +110,8 @@ def _constraints(board, report: ExtractionReport, allow_vias: bool) -> m.Constra
     def mm(key: str, fallback_nm: int) -> int:
         return round(float(rules[key]) * 1_000_000) if key in rules else fallback_nm
 
-    nc_clear = int(default.clearance) if default and default.clearance else 200_000
+    # Clearance is not modelled per net yet, so the widest of any netclass applies to all.
+    nc_clear = max((int(c.clearance) for c in classes.values() if c.clearance), default=200_000)
     nc_track = int(default.track_width) if default and default.track_width else 200_000
     nc_via = int(default.via_diameter) if default and default.via_diameter else 600_000
     nc_drill = int(default.via_drill) if default and default.via_drill else 300_000
@@ -123,6 +124,7 @@ def _constraints(board, report: ExtractionReport, allow_vias: bool) -> m.Constra
         edge_clearance=mm("min_copper_edge_clearance", 300_000),
         allow_vias=allow_vias,
         allow_jumpers=False,
+        track_width=max(nc_track, mm("min_track_width", 0)),
     )
 
 
@@ -152,7 +154,8 @@ def extract_design(board, mode: Optional[m.BoardMode] = None) -> Extraction:
         outer, inner = split_outline(_shape_items(edge, report, "edge"))
     except OutlineError as e:
         raise ExtractionError(f"board outline is unusable: {e}") from e
-    keepouts = [m.Keepout([m.Point(*p) for p in lp], no_components=True, no_copper=True)
+    keepouts = [m.Keepout([m.Point(*p) for p in lp], no_components=True, no_copper=True,
+                          no_tracks=True)
                 for lp in inner]
     if inner:
         report.warnings.append(f"{len(inner)} inner board cut-out(s) imported as keep-outs")
@@ -230,35 +233,50 @@ def extract_design(board, mode: Optional[m.BoardMode] = None) -> Extraction:
     vias: List[m.Via] = []
     copper_items: Dict[str, Any] = {}
     for t in board.get_tracks():
-        if type(t).__name__ != "Track":
-            report.unsupported[f"copper:{type(t).__name__}"] += 1
+        kind = type(t).__name__
+        if kind not in ("Track", "ArcTrack"):
+            report.unsupported[f"copper:{kind}"] += 1
             continue
         if t.net.name:
             nets_seen.setdefault(t.net.name, None)
-        tracks.append(m.Track(net=t.net.name, layer=int(t.layer), start=_pt(t.start), end=_pt(t.end),
-                              width=int(t.width), locked=bool(t.locked), id=t.id.value))
+        points = [_pt(t.start), _pt(t.end)]
+        # A locked arc stays on the board, so its shape matters. An unlocked one is only ever
+        # removed as a whole, and its chord stands for it.
+        if kind == "ArcTrack" and t.locked:
+            points = [m.Point(*p) for p in arc_points(
+                (t.start.x, t.start.y), (t.mid.x, t.mid.y), (t.end.x, t.end.y))]
+        for start, end in zip(points, points[1:]):
+            tracks.append(m.Track(net=t.net.name, layer=int(t.layer), start=start, end=end,
+                                  width=int(t.width), locked=bool(t.locked), id=t.id.value))
         copper_items[t.id.value] = t
     for v in board.get_vias():
         if v.type != ViaType.VT_THROUGH:
+            # Modelled as a through via: conservative while it stays, and removable if unlocked.
             report.unsupported["copper:non_through_via"] += 1
-            continue
         if v.net.name:
             nets_seen.setdefault(v.net.name, None)
         vias.append(m.Via(net=v.net.name, position=_pt(v.position), diameter=int(v.diameter),
                           drill=int(v.drill_diameter), locked=bool(v.locked), id=v.id.value))
         copper_items[v.id.value] = v
+    constraints = _constraints(board, report, allow_vias=not single)
+    board_model.keepouts.extend(
+        _copper_drawings(board, set(copper), constraints.min_clearance, report))
     for z in board.get_zones():
+        if is_teardrop(z):
+            continue
         if not z.is_rule_area():
             report.unsupported["zone"] += 1
             continue
         report.unsupported["rule_area"] += 1
         # kipy 0.8.0 has no public accessor for the keep-out flags.
         rules = z._proto.rule_area_settings
-        if rules.keepout_footprints or rules.keepout_pads:
+        no_tracks = rules.keepout_tracks or rules.keepout_vias
+        if rules.keepout_footprints or rules.keepout_pads or no_tracks:
             polygon = [m.Point(*p) for p in _poly_points(z.outline.outline)]
             if len(polygon) >= 3:
                 board_model.keepouts.append(m.Keepout(
-                    polygon, no_components=rules.keepout_footprints, no_copper=rules.keepout_pads))
+                    polygon, no_components=rules.keepout_footprints, no_copper=rules.keepout_pads,
+                    no_tracks=no_tracks))
             else:
                 report.warnings.append(f"rule area '{z.name}' has no usable outline")
     if report.unsupported.get("zone"):
@@ -267,16 +285,52 @@ def extract_design(board, mode: Optional[m.BoardMode] = None) -> Extraction:
             "their copper, and their fills must be refilled in KiCad (B) after applying")
     if report.unsupported.get("rule_area"):
         report.warnings.append(
-            f"{report.unsupported['rule_area']} rule area(s): only footprint and pad keep-outs are "
-            "honoured; track, via, copper-pour and placement rules are ignored")
+            f"{report.unsupported['rule_area']} rule area(s): footprint, pad, track and via "
+            "keep-outs are honoured; copper-pour and placement rules are ignored")
 
     nets = [m.Net(id=n, name=n) for n in nets_seen]
     design = m.Design(
         board=board_model,
-        constraints=_constraints(board, report, allow_vias=not single),
+        constraints=constraints,
         footprints=out_fps, nets=nets, existing_copper=m.ExistingCopper(tracks, vias),
     )
     return Extraction(design, report, snapshot, footprints, copper_items)
+
+
+F_MASK = int(BoardLayer.BL_F_Mask)
+B_MASK = int(BoardLayer.BL_B_Mask)
+
+
+def _copper_drawings(board, copper, clearance: int, report: ExtractionReport) -> List[m.Keepout]:
+    """Areas tracks must avoid because of drawings: text and graphics on copper are copper, and
+    openings drawn on the solder mask would expose whatever runs underneath."""
+    layer_for = {layer: layer for layer in copper}
+    layer_for.update({F_MASK: F_CU, B_MASK: B_CU})
+    items = list(board.get_text()) + list(board.get_shapes())
+    for fp in board.get_footprints():
+        drawn = [s for s in fp.definition.shapes if int(s.layer) in layer_for]
+        # Footprint drawings move with their footprint; only those that never move are fixed areas.
+        if drawn and (fp.locked or not any(p.net.name for p in fp.definition.pads)):
+            items += drawn
+        elif drawn:
+            report.warnings.append(
+                f"{fp.reference_field.text.value}: copper or mask drawings are not modelled")
+    items = [i for i in items if int(i.layer) in layer_for]
+    if not items:
+        return []
+    out = []
+    for item, box in zip(items, board.get_item_bounding_box(items)):
+        if box is None:
+            report.warnings.append("a drawing on a copper or mask layer has no size: ignored")
+            continue
+        x0, y0 = int(box.pos.x) - clearance, int(box.pos.y) - clearance
+        x1 = int(box.pos.x + box.size.x) + clearance
+        y1 = int(box.pos.y + box.size.y) + clearance
+        out.append(m.Keepout(
+            [m.Point(x0, y0), m.Point(x1, y0), m.Point(x1, y1), m.Point(x0, y1)],
+            no_components=False, no_copper=int(item.layer) in copper, no_tracks=True,
+            layers=[layer_for[int(item.layer)]]))
+    return out
 
 
 def lyrs_for(pad, copper: List[int]) -> List[int]:

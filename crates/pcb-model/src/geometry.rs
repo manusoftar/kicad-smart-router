@@ -364,7 +364,10 @@ pub fn placement_violations(d: &Design, s: &Solution) -> Vec<Violation> {
                 );
             }
             for k in &d.board.keepouts {
-                if k.no_copper && polygons_intersect(&pr.to_polygon(), &k.polygon) {
+                if k.no_copper
+                    && pad.layers.iter().any(|&l| k.covers_layer(l))
+                    && polygons_intersect(&pr.to_polygon(), &k.polygon)
+                {
                     v(
                         ViolationCode::InKeepout,
                         format!("{r}/{}: pad is inside a no-copper keep-out", pad.id),

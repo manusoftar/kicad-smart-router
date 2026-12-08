@@ -81,4 +81,8 @@ pub enum ViolationCode {
     EdgeClearance,
     CopperConflict,
     LockedCopperDetached,
+    /// Routed copper (judged on the engine's new tracks and vias).
+    Clearance,
+    TrackTooNarrow,
+    NetNotConnected,
 }

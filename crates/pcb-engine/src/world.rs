@@ -210,10 +210,10 @@ impl<'a> World<'a> {
                 return false;
             }
             if k.no_copper
-                && shape
-                    .pads
-                    .iter()
-                    .any(|p| polygons_intersect(&p.rect.to_polygon(), &k.polygon))
+                && shape.pads.iter().any(|p| {
+                    p.layers.iter().any(|&l| k.covers_layer(l))
+                        && polygons_intersect(&p.rect.to_polygon(), &k.polygon)
+                })
             {
                 return false;
             }

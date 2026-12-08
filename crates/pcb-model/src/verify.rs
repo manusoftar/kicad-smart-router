@@ -7,6 +7,7 @@
 
 use crate::design::{BoardMode, Design};
 use crate::geometry::placement_violations;
+use crate::routing::routing_violations;
 use crate::solution::{Solution, Status, Violation, ViolationCode};
 use std::collections::{HashMap, HashSet};
 
@@ -137,6 +138,7 @@ pub fn verify_solution(d: &Design, s: &Solution) -> Vec<Violation> {
         );
     }
     out.extend(placement_violations(d, s));
+    out.extend(routing_violations(d, s));
     out
 }
 

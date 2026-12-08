@@ -10,7 +10,10 @@ Three scenarios per board:
   scratch    every movable part piled off the board with a random orientation
   scratch+c  same, but connectors, pots and switches stay locked where the designer put them
 
-Usage:  cargo build --release -p pcb-cli && .venv/bin/python scripts/benchmark_placement.py
+With ``--route`` it instead routes, with the engine's own router, the designer's placement and the
+engine's placements (one seed), and reports unrouted nets and vias.
+
+Usage:  cargo build --release -p pcb-cli && .venv/bin/python scripts/benchmark_placement.py [--route]
 Needs KiCad 10 and Xvfb (scripts/setup-kicad-test-env.sh).
 """
 
@@ -31,12 +34,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "python"), str(ROOT / "python" / "tests_kicad")]
 
-from conftest import DEMO, _seed_config  # noqa: E402
-from kipy import KiCad  # noqa: E402
-
-import pcb_optimizer as po  # noqa: E402
-from kicad_adapter.extract import extract_design  # noqa: E402
-from kicad_adapter.transform import local_to_board  # noqa: E402
+import pcb_optimizer as po
+from conftest import DEMO, _seed_config
+from kicad_adapter.extract import extract_design
+from kicad_adapter.transform import local_to_board
+from kipy import KiCad
 
 BOARDS = [
     "sonde xilinx/sonde xilinx",
@@ -114,7 +116,8 @@ def scramble(design, seed: int, lock_mechanical: bool):
 
 
 def run(design, human_mm: float, seed: int):
-    sol = po.Optimizer(po.Config(seed=seed, deterministic=True)).optimize(design)
+    config = po.Config(seed=seed, deterministic=True, routing=False)
+    sol = po.Optimizer(config).optimize(design)
     notes = " ".join(sol.diagnostics)
     if sol.status == "invalid" or "no legal position" in notes:
         return None, notes
@@ -130,14 +133,37 @@ def cell(results) -> str:
     return f"{statistics.mean(ok):.2f}" + (f" ({failed} fail)" if failed else "")
 
 
+def routed(design, placement: bool) -> str:
+    """``unrouted/total nets, vias, seconds`` after (optionally placing and) routing."""
+    pins: dict = {}
+    for f in design.footprints:
+        for p in f.pads:
+            if p.net:
+                pins[p.net] = pins.get(p.net, 0) + 1
+    total = sum(1 for n in pins.values() if n > 1)
+    started = time.time()
+    sol = po.Optimizer(po.Config(seed=1, deterministic=True, placement=placement)).optimize(design)
+    if sol.status == "invalid":
+        return "INVALID"
+    if placement and "no legal position" in " ".join(sol.diagnostics):
+        return "no place"
+    vias = sum(len(r["vias"]) for r in sol.routes)
+    return f"{len(sol.unrouted)}/{total} {vias}v {time.time() - started:.0f}s"
+
+
 def main() -> int:
     engine = ROOT / "target" / "release" / "pcb-engine-cli"
     if not engine.exists():
         print("build the engine first: cargo build --release -p pcb-cli", file=sys.stderr)
         return 2
     os.environ.setdefault("PCB_ENGINE_PATH", str(engine))
-    print(f"{'board':20} {'parts':>5} {'human mm':>9} {'moved*':>6} {'tune':>13} "
-          f"{'scratch':>13} {'scratch+c':>13}   (ratio engine/human, mean of {len(SEEDS)} seeds)")
+    route = "--route" in sys.argv[1:]
+    if route:
+        print(f"{'board':20} {'designer':>18} {'tune':>18} {'scratch+c':>18}"
+              "   (unrouted/nets, vias, time)")
+    else:
+        print(f"{'board':20} {'parts':>5} {'human mm':>9} {'moved*':>6} {'tune':>13} "
+              f"{'scratch':>13} {'scratch+c':>13}   (ratio engine/human, mean of {len(SEEDS)} seeds)")
     with tempfile.TemporaryDirectory(prefix="ksr-bench-") as tmp:
         work = Path(tmp)
         _seed_config(work / "cfg")
@@ -149,6 +175,10 @@ def main() -> int:
                 short = name.split("/")[-1][:20]
                 try:
                     d = load(name, work)
+                    if route:
+                        print(f"{short:20} {routed(d, False):>18} {routed(d, True):>18} "
+                              f"{routed(scramble(d, 1, True), True):>18}", flush=True)
+                        continue
                     human = hpwl(d, {f.id: (f.position, f.rotation_mdeg) for f in d.footprints})
                     tune = [run(d, human, s) for s in SEEDS]
                     free = [run(scramble(d, s, False), human, s) for s in SEEDS]
@@ -161,7 +191,8 @@ def main() -> int:
                       f"{cell(tune):>13} {cell(free):>13} {cell(held):>13}", flush=True)
         finally:
             xvfb.terminate()
-    print("* footprints of the designer's own layout that the engine's rules call illegal")
+    if not route:
+        print("* footprints of the designer's own layout that the engine's rules call illegal")
     return 0
 
 

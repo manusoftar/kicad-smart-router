@@ -1,18 +1,19 @@
-//! Optimization engine.
+//! Optimization engine: placement (legalize + anneal), then grid routing of the result.
 //!
-//! Phase 4 status: **placement only**. Footprints are made legal and then moved to shorten
-//! wirelength (HPWL). There is no router yet, so every net that needs copper is listed as unrouted
-//! and the result is never `Complete` when such nets exist. When footprints move, all unlocked
-//! copper is listed for removal (it would be stale); locked copper is never touched.
+//! The two stages are sequential: routing failures do not yet feed back into placement.
+//! Routing replaces all unlocked copper; locked copper is never touched.
 
 mod place;
 mod rng;
+mod route;
 mod world;
 
+use pcb_model::geometry::Pose;
 use pcb_model::{
     Config, Design, DesignError, Placement, Solution, Status, Unrouted, finalize, validate_design,
 };
 use place::{Control, Unplaceable, anneal, default_moves, legalize_or_keep};
+use route::route;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use world::{Fixed, State, World};
@@ -59,7 +60,7 @@ pub fn optimize(
     }
 
     let mut world = World::new(design);
-    let mut diagnostics = vec!["placement only: routing is not implemented yet".to_string()];
+    let mut diagnostics = Vec::new();
     for (why, text) in [
         (Fixed::Locked, "locked"),
         (Fixed::NoNets, "without any net (holes, fiducials)"),
@@ -87,71 +88,80 @@ pub fn optimize(
         .collect();
     let before = world.total_hpwl(&original);
 
-    progress("legalize", Some(0.0), "making the layout legal".into());
-    let state = match legalize_or_keep(&mut world) {
-        Err(Unplaceable(i)) => {
-            diagnostics.push(format!(
-                "no legal position found for {}: layout left unchanged",
-                design.footprints[i].reference
-            ));
-            original.clone()
+    // Wall-clock limits would make deterministic runs irreproducible.
+    let limit = match config.budget.max_seconds {
+        Some(s) if !config.deterministic => Duration::try_from_secs_f64(s.max(0.0)).ok(),
+        Some(_) => {
+            diagnostics.push("deterministic mode: max_seconds ignored".into());
+            None
         }
-        Ok((layout, relocated)) => {
-            let crowded: Vec<&str> = world
-                .parts
-                .iter()
-                .zip(&design.footprints)
-                .filter(|(p, _)| p.fixed == Some(Fixed::Crowded))
-                .map(|(_, f)| f.reference.as_str())
-                .collect();
-            if !crowded.is_empty() {
+        None => None,
+    };
+    let deadline = limit.and_then(|d| started.checked_add(d));
+    // Placement gets half of the time when routing follows.
+    let place_deadline = match limit {
+        Some(d) if config.routing => started.checked_add(d / 2),
+        _ => deadline,
+    };
+
+    let state = if !config.placement {
+        original.clone()
+    } else {
+        progress("legalize", Some(0.0), "making the layout legal".into());
+        match legalize_or_keep(&mut world) {
+            Err(Unplaceable(i)) => {
                 diagnostics.push(format!(
-                    "kept in place although it conflicts, no legal spot found: {}",
-                    crowded.join(", ")
+                    "no legal position found for {}: layout left unchanged",
+                    design.footprints[i].reference
                 ));
+                original.clone()
             }
-            if !relocated.is_empty() {
-                diagnostics.push(format!(
-                    "{} footprint(s) were in an illegal position and had to move",
-                    relocated.len()
-                ));
-            }
-            if cancelled() {
-                return Err(EngineError::Cancelled);
-            }
-            let movable = world.parts.iter().filter(|p| p.fixed.is_none()).count();
-            let moves = config
-                .budget
-                .max_iterations
-                .unwrap_or_else(|| default_moves(movable));
-            // Wall-clock limits would make deterministic runs irreproducible.
-            let deadline = match config.budget.max_seconds {
-                Some(s) if !config.deterministic => Duration::try_from_secs_f64(s.max(0.0))
-                    .ok()
-                    .and_then(|d| started.checked_add(d)),
-                Some(_) => {
-                    diagnostics.push("deterministic mode: max_seconds ignored".into());
-                    None
+            Ok((layout, relocated)) => {
+                let crowded: Vec<&str> = world
+                    .parts
+                    .iter()
+                    .zip(&design.footprints)
+                    .filter(|(p, _)| p.fixed == Some(Fixed::Crowded))
+                    .map(|(_, f)| f.reference.as_str())
+                    .collect();
+                if !crowded.is_empty() {
+                    diagnostics.push(format!(
+                        "kept in place although it conflicts, no legal spot found: {}",
+                        crowded.join(", ")
+                    ));
                 }
-                None => None,
-            };
-            let mut last_report = -1.0f64;
-            let outcome = anneal(&world, layout, config.seed, moves, &mut |fraction| {
+                if !relocated.is_empty() {
+                    diagnostics.push(format!(
+                        "{} footprint(s) were in an illegal position and had to move",
+                        relocated.len()
+                    ));
+                }
                 if cancelled() {
-                    return Control::Abort;
+                    return Err(EngineError::Cancelled);
                 }
-                if deadline.is_some_and(|d| Instant::now() >= d) {
-                    return Control::Finish;
-                }
-                if fraction - last_report >= 0.05 {
-                    last_report = fraction;
-                    progress("place", Some(fraction), "optimizing placement".into());
-                }
-                Control::Continue
-            })
-            .map_err(|_| EngineError::Cancelled)?;
-            diagnostics.push(format!("annealing moves tried: {}", outcome.moves_tried));
-            outcome.state
+                let movable = world.parts.iter().filter(|p| p.fixed.is_none()).count();
+                let moves = config
+                    .budget
+                    .max_iterations
+                    .unwrap_or_else(|| default_moves(movable));
+                let mut last_report = -1.0f64;
+                let outcome = anneal(&world, layout, config.seed, moves, &mut |fraction| {
+                    if cancelled() {
+                        return Control::Abort;
+                    }
+                    if place_deadline.is_some_and(|d| Instant::now() >= d) {
+                        return Control::Finish;
+                    }
+                    if fraction - last_report >= 0.05 {
+                        last_report = fraction;
+                        progress("place", Some(fraction), "optimizing placement".into());
+                    }
+                    Control::Continue
+                })
+                .map_err(|_| EngineError::Cancelled)?;
+                diagnostics.push(format!("annealing moves tried: {}", outcome.moves_tried));
+                outcome.state
+            }
         }
     };
 
@@ -175,7 +185,9 @@ pub fn optimize(
         .collect();
 
     let moved = state != original;
-    let removed_copper: Vec<String> = if moved {
+    let has_nets = !world.nets.is_empty();
+    let rip_up = moved || (config.routing && has_nets);
+    let removed_copper: Vec<String> = if rip_up {
         let c = &design.existing_copper;
         c.tracks
             .iter()
@@ -193,8 +205,13 @@ pub fn optimize(
     };
     if !removed_copper.is_empty() {
         diagnostics.push(format!(
-            "footprints moved, so {} unlocked track/via item(s) will be removed and NOT re-routed",
-            removed_copper.len()
+            "{} unlocked track/via item(s) will be removed{}",
+            removed_copper.len(),
+            if config.routing {
+                " and replaced by the new routing"
+            } else {
+                " and NOT re-routed"
+            }
         ));
     }
     diagnostics.push(format!(
@@ -203,16 +220,38 @@ pub fn optimize(
         world.total_hpwl(&state) as f64 / 1e6
     ));
 
-    let unrouted: Vec<Unrouted> = world
-        .net_ids
-        .iter()
-        .map(|n| Unrouted {
-            net: n.clone(),
-            reason: "routing is not implemented yet".into(),
+    let (routes, unrouted) = if config.routing {
+        let poses: Vec<Pose> = placements.iter().map(Pose::of_placement).collect();
+        let mut last_report = -1.0f64;
+        let result = route(design, &poses, &mut |fraction| {
+            if cancelled() {
+                return Control::Abort;
+            }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return Control::Finish;
+            }
+            if fraction - last_report >= 0.05 {
+                last_report = fraction;
+                progress("route", Some(fraction), "routing".into());
+            }
+            Control::Continue
         })
-        .collect();
+        .map_err(|_| EngineError::Cancelled)?;
+        diagnostics.extend(result.diagnostics);
+        (result.routes, result.unrouted)
+    } else {
+        let unrouted = world
+            .net_ids
+            .iter()
+            .map(|n| Unrouted {
+                net: n.clone(),
+                reason: "routing was not requested".into(),
+            })
+            .collect();
+        (Vec::new(), unrouted)
+    };
 
-    progress("done", Some(1.0), "placement finished".into());
+    progress("done", Some(1.0), "finished".into());
     let solution = Solution {
         status: if unrouted.is_empty() {
             Status::Complete
@@ -220,7 +259,7 @@ pub fn optimize(
             Status::Incomplete
         },
         placements,
-        routes: vec![],
+        routes,
         unrouted,
         removed_copper,
         diagnostics,

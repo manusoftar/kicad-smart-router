@@ -12,6 +12,9 @@ fn cfg(seed: u64) -> Config {
             max_seconds: None,
         },
         threads: None,
+        placement: true,
+        // The placement tests below switch routing off; routing has its own tests.
+        routing: false,
     }
 }
 
@@ -97,7 +100,7 @@ fn shortens_wirelength_legally_for_many_seeds() {
     );
     for seed in 0..5 {
         let s = run(&d, &cfg(seed));
-        assert_eq!(s.status, Status::Incomplete, "no router: never complete");
+        assert_eq!(s.status, Status::Incomplete, "not routed: never complete");
         assert!(s.routes.is_empty());
         assert_eq!(s.unrouted.len(), 11);
         assert_all_legal(&d, &s);
@@ -172,6 +175,8 @@ fn non_rectangular_board_with_keepout() {
         polygon: vec![pt(5, 5), pt(20, 5), pt(20, 20), pt(5, 20)],
         no_components: true,
         no_copper: true,
+        no_tracks: false,
+        layers: None,
     });
     let s = run(&d, &cfg(5));
     assert_all_legal(&d, &s);
@@ -286,4 +291,194 @@ fn time_budget_stops_the_run() {
     let s = run(&d, &c);
     assert!(t.elapsed() < Duration::from_secs(5));
     assert_all_legal(&d, &s);
+}
+
+mod routing {
+    use super::*;
+
+    fn full(seed: u64) -> Config {
+        Config {
+            routing: true,
+            ..cfg(seed)
+        }
+    }
+
+    fn assert_complete(d: &Design, s: &Solution) {
+        assert_all_legal(d, s);
+        assert!(
+            s.unrouted.is_empty(),
+            "{:?} {:?}",
+            s.unrouted,
+            s.diagnostics
+        );
+        assert_eq!(s.status, Status::Complete);
+    }
+
+    #[test]
+    fn placed_and_routed_on_one_layer_for_many_seeds() {
+        let d = chain(12, scattered);
+        for seed in 0..5 {
+            let s = run(&d, &full(seed));
+            assert_complete(&d, &s);
+            assert!(s.routes.iter().all(|r| r.vias.is_empty()));
+            assert!(
+                s.routes
+                    .iter()
+                    .flat_map(|r| &r.tracks)
+                    .all(|t| t.layer == 1)
+            );
+        }
+    }
+
+    /// For cases that are hard on one layer: whatever was produced must be legal, and whatever
+    /// is missing must be declared (the verifier rejects an undeclared open net).
+    fn assert_honest_and_mostly_routed(d: &Design, s: &Solution) {
+        assert_all_legal(d, s);
+        assert!(s.unrouted.len() <= 2, "{:?}", s.unrouted);
+        let expected = if s.unrouted.is_empty() {
+            Status::Complete
+        } else {
+            Status::Incomplete
+        };
+        assert_eq!(s.status, expected);
+    }
+
+    #[test]
+    fn route_only_keeps_the_layout_and_uses_the_netclass_width() {
+        let mut d = chain(12, scattered);
+        d.constraints.track_width = Some(350_000);
+        let c = Config {
+            placement: false,
+            ..full(0)
+        };
+        let s = run(&d, &c);
+        for (p, f) in s.placements.iter().zip(&d.footprints) {
+            assert_eq!(p.position, f.position);
+        }
+        assert_honest_and_mostly_routed(&d, &s);
+        assert!(
+            s.routes
+                .iter()
+                .flat_map(|r| &r.tracks)
+                .all(|t| t.width == 350_000)
+        );
+        assert_eq!(s, run(&d, &c), "routing is deterministic");
+    }
+
+    /// Two nets that must cross: A runs left-right, B top-bottom, across the whole board.
+    fn crossing(two_sided: bool) -> Design {
+        let mut d = chain(4, |i| [pt(6, 30), pt(54, 30), pt(30, 6), pt(30, 54)][i]);
+        d.nets = ["a", "b"]
+            .map(|id| Net {
+                id: id.into(),
+                name: id.into(),
+                netclass: None,
+            })
+            .to_vec();
+        for (i, f) in d.footprints.iter_mut().enumerate() {
+            f.locked = true;
+            f.pads.truncate(1);
+            f.pads[0].net = Some(if i < 2 { "a" } else { "b" }.into());
+            // SMD pads on the bottom layer only.
+            f.pads[0].drill = None;
+            f.pads[0].layers = vec![1];
+        }
+        // A wall each net must span: pads sit in the middle of each edge.
+        d.footprints[0].position = pt(3, 30);
+        d.footprints[1].position = pt(57, 30);
+        d.footprints[2].position = pt(30, 3);
+        d.footprints[3].position = pt(30, 57);
+        for f in &mut d.footprints {
+            // Big pads reaching the edge so nothing can go around them.
+            f.pads[0].offset = pt(0, 0);
+            f.pads[0].shape = PadShape::Circle {
+                diameter: 5_600_000,
+            };
+        }
+        if two_sided {
+            d.board.mode = pcb_model::BoardMode::DoubleSided;
+            d.constraints.allow_vias = true;
+        }
+        d
+    }
+
+    #[test]
+    fn crossing_nets_need_a_via_and_single_sided_reports_it_honestly() {
+        let d = crossing(true);
+        let s = run(&d, &full(0));
+        assert_complete(&d, &s);
+        let vias: usize = s.routes.iter().map(|r| r.vias.len()).sum();
+        assert_eq!(vias, 2, "{:?}", s.routes);
+
+        let d = crossing(false);
+        let s = run(&d, &full(0));
+        assert_all_legal(&d, &s);
+        assert_eq!(s.status, Status::Incomplete);
+        assert_eq!(s.unrouted.len(), 1);
+        assert!(s.unrouted[0].reason.contains("no free path"));
+        assert!(s.routes.iter().all(|r| r.vias.is_empty()));
+    }
+
+    /// Dense random boards that cannot be fully routed: congestion handling is exercised hard, and
+    /// whatever comes out must still respect every clearance.
+    #[test]
+    fn congested_random_boards_are_never_invalid() {
+        for seed in 0..12u64 {
+            let mut rng = crate::rng::Rng::new(seed);
+            let mut d = chain(30, |i| pt(4 + 5 * (i as i64 % 6), 3 + 5 * (i as i64 / 6)));
+            d.board.outline = vec![pt(0, 0), pt(33, 0), pt(33, 27), pt(0, 27)];
+            d.constraints.track_width = Some([250_000, 400_000, 600_000][seed as usize % 3]);
+            // Big pads hold many grid nodes, some of them right next to passing tracks.
+            let diameter = [1_000_000, 1_400_000, 1_700_000][(seed as usize / 3) % 3];
+            if seed % 2 == 0 {
+                d.board.mode = pcb_model::BoardMode::DoubleSided;
+                d.constraints.allow_vias = true;
+            }
+            d.nets = (0..20)
+                .map(|n| Net {
+                    id: format!("x{n}"),
+                    name: format!("x{n}"),
+                    netclass: None,
+                })
+                .collect();
+            for f in &mut d.footprints {
+                for p in &mut f.pads {
+                    p.net = Some(format!("x{}", rng.below(20)));
+                    p.layers = vec![1, 0];
+                    p.shape = PadShape::Circle { diameter };
+                }
+            }
+            let c = Config {
+                placement: false,
+                ..full(seed)
+            };
+            let s = run(&d, &c);
+            assert_ne!(
+                s.status,
+                Status::Invalid,
+                "seed {seed}: {:?}",
+                s.diagnostics
+            );
+            assert_eq!(verify_solution(&d, &s), vec![], "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn locked_tracks_are_kept_and_respected() {
+        let mut d = chain(12, scattered);
+        let mut wall = track("n0", 1);
+        wall.id = Some("wall".into());
+        wall.locked = true;
+        (wall.start, wall.end) = (pt(15, 19), pt(45, 19));
+        let mut old = track("n1", 1);
+        old.id = Some("old".into());
+        d.existing_copper.tracks = vec![wall, old];
+        let c = Config {
+            placement: false,
+            ..full(0)
+        };
+        let s = run(&d, &c);
+        assert_eq!(s.removed_copper, vec!["old".to_string()]);
+        assert_honest_and_mostly_routed(&d, &s);
+    }
 }

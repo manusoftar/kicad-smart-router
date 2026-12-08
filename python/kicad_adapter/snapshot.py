@@ -10,6 +10,8 @@ import hashlib
 from dataclasses import dataclass
 from typing import Dict, Tuple
 
+from kipy.proto.board.board_types_pb2 import ZoneType
+
 
 def _xy(v) -> Tuple[int, int]:
     return int(v.x), int(v.y)
@@ -17,6 +19,10 @@ def _xy(v) -> Tuple[int, int]:
 
 def _mdeg(angle) -> int:
     return round(angle.degrees * 1000) % 360_000
+
+
+def is_teardrop(zone) -> bool:
+    return zone.type == ZoneType.ZT_TEARDROP
 
 
 @dataclass
@@ -42,7 +48,9 @@ class BoardSnapshot:
                          bool(v.locked))
             for v in board.get_vias()
         }
-        zones = {z.id.value: (z.net.name if z.net else "", bool(z.locked)) for z in board.get_zones()}
+        # Teardrops are zones KiCad regenerates by itself whenever tracks change.
+        zones = {z.id.value: (z.net.name if z.net else "", bool(z.locked))
+                 for z in board.get_zones() if not is_teardrop(z)}
         return cls(fps, trs, vias, zones)
 
     def _digest(self, only_locked: bool) -> str:
