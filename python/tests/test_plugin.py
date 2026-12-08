@@ -1,8 +1,11 @@
 """The plugin's non-GUI parts: the installed folder must be complete and importable on its own."""
 
 import json
+import os
 import subprocess
 import sys
+import tarfile
+import zipfile
 from pathlib import Path
 
 import pcb_optimizer as po
@@ -27,10 +30,33 @@ def test_installed_plugin_is_self_contained(tmp_path):
     assert plugin == tmp_path / NAME
     assert (plugin / "requirements.txt").read_text().startswith("kicad-python")
     # With only the plugin folder on the path, the package finds its own bundled engine.
-    code = "import pcb_optimizer as p; print(p.find_engine()); print(p.engine_version()['schema_version'])"
-    out = subprocess.run([sys.executable, "-S", "-c", code], cwd=plugin, check=True,
-                         capture_output=True, text=True, env={"PATH": ""}).stdout.splitlines()
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import pcb_optimizer as p; "
+            "print(p.find_engine()); print(p.engine_version()['schema_version'])")
+    # Nothing from this environment except what Windows itself needs to start a process.
+    env = {k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "TEMP", "TMP")}
+    out = subprocess.run([sys.executable, "-S", "-c", code, str(plugin)], cwd=tmp_path, check=True,
+                         capture_output=True, text=True, env=env).stdout.splitlines()
     assert Path(out[0]) == plugin / "pcb_optimizer" / "bin" / EXE
     assert out[1] == str(po.SCHEMA_VERSION)
     # Installing again replaces the old copy.
     assert install(tmp_path, po.find_engine()) == plugin
+
+
+def test_packages_contain_everything_and_use_windows_line_endings(tmp_path):
+    from package import package
+
+    out = package("windows", po.find_engine(), tmp_path)
+    with zipfile.ZipFile(out) as z:
+        names = {n.split("/", 1)[1] for n in z.namelist()}
+        top = z.namelist()[0].split("/")[0]
+        assert b"\r\n" in z.read(f"{top}/install.cmd")
+    assert {"install.cmd", "install.ps1", "README.txt", "kicad_smart_router/plugin.json",
+            "kicad_smart_router/run.py", "kicad_smart_router/requirements.txt",
+            "kicad_smart_router/pcb_optimizer/bin/pcb-engine-cli.exe"} <= names
+    assert out.with_name(out.name + ".sha256").read_text().split()[1] == out.name
+
+    out = package("linux", po.find_engine(), tmp_path)
+    with tarfile.open(out) as t:
+        by_name = {m.name.split("/", 1)[-1]: m for m in t.getmembers()}
+    assert by_name["install.sh"].mode & 0o111
+    assert by_name["kicad_smart_router/pcb_optimizer/bin/pcb-engine-cli"].mode & 0o111

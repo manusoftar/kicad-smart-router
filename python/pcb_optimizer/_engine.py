@@ -25,6 +25,8 @@ from .errors import (
 from .model import PROTOCOL_VERSION, SCHEMA_VERSION
 
 EXE_NAME = "pcb-engine-cli.exe" if sys.platform == "win32" else "pcb-engine-cli"
+#: Keeps Windows from opening a console window for each child process of a GUI program.
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 ENV_VAR = "PCB_ENGINE_PATH"
 
 ProgressCallback = Callable[[str, Optional[float], str], None]
@@ -55,7 +57,8 @@ def find_engine(explicit: Optional[str] = None) -> Path:
 
 def engine_version(explicit: Optional[str] = None) -> Dict[str, Any]:
     exe = find_engine(explicit)
-    out = subprocess.run([str(exe), "version"], capture_output=True, text=True, timeout=30)
+    out = subprocess.run([str(exe), "version"], capture_output=True, text=True, encoding="utf-8",
+                         timeout=30, creationflags=NO_WINDOW)
     if out.returncode != 0:
         raise EngineCrashed(f"`version` exited with {out.returncode}: {out.stderr.strip()}")
     return json.loads(out.stdout)
@@ -81,6 +84,7 @@ def run_optimize(
         text=True,
         encoding="utf-8",
         bufsize=1,
+        creationflags=NO_WINDOW,
     )
     assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
 

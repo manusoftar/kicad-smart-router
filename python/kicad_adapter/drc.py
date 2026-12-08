@@ -60,7 +60,9 @@ def run_drc(board, kicad_cli: Optional[str] = None, refill_zones: bool = False,
         if refill_zones:
             cmd.append("--refill-zones")
         cmd.append(str(pcb))
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        # kicad-cli's messages are in whatever encoding the system uses; never fail on them.
+        proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout,
+                              check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if not out.exists():
             raise DrcError(f"kicad-cli produced no report (exit {proc.returncode}): {proc.stderr.strip()}")
         data = json.loads(out.read_text(encoding="utf-8"))

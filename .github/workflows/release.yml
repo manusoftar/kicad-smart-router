@@ -1,0 +1,56 @@
+name: release
+
+# Builds the plugin packages when a version tag is pushed and attaches them to a draft release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+            target: x86_64-pc-windows-msvc
+            exe: pcb-engine-cli.exe
+          - os: ubuntu-latest
+            platform: linux
+            target: x86_64-unknown-linux-musl
+            exe: pcb-engine-cli
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo test --release --workspace --target ${{ matrix.target }}
+      - run: cargo build --release -p pcb-cli --target ${{ matrix.target }}
+        env:
+          # No Visual C++ runtime needed on the user's machine.
+          RUSTFLAGS: ${{ matrix.platform == 'windows' && '-C target-feature=+crt-static' || '' }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python scripts/package.py ${{ matrix.platform }} --engine target/${{ matrix.target }}/release/${{ matrix.exe }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kicad-smart-router-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --title "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

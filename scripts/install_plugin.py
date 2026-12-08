@@ -22,10 +22,22 @@ EXE = "pcb-engine-cli.exe" if sys.platform == "win32" else "pcb-engine-cli"
 
 
 def default_dest() -> Path:
+    """Where KiCad looks: <documents>/KiCad/10.0/plugins (Linux: the XDG data directory)."""
+    override = os.environ.get("KICAD_DOCUMENTS_HOME")
     if sys.platform == "win32":
-        return Path.home() / "Documents" / "KiCad" / "10.0" / "plugins"
-    data = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+        return Path(override or windows_documents()) / "KiCad" / "10.0" / "plugins"
+    data = override or os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
     return Path(data) / "kicad" / "10.0" / "plugins"
+
+
+def windows_documents() -> str:
+    """The real Documents folder, which OneDrive and group policies often move."""
+    import ctypes
+
+    buffer = ctypes.create_unicode_buffer(32768)
+    if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buffer) != 0:
+        return str(Path.home() / "Documents")
+    return buffer.value
 
 
 def build_engine() -> Path:
@@ -39,14 +51,22 @@ def install(dest: Path, engine: Path) -> Path:
     if plugin.exists():
         if not (plugin / "plugin.json").is_file():
             raise SystemExit(f"{plugin} exists and is not a plugin; not touching it")
-        shutil.rmtree(plugin)
-    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "bin")
-    shutil.copytree(ROOT / "plugin", plugin, ignore=ignore)
-    for package in ("pcb_optimizer", "kicad_adapter"):
-        shutil.copytree(ROOT / "python" / package, plugin / package, ignore=ignore)
-    (plugin / "pcb_optimizer" / "bin").mkdir()
-    shutil.copy2(engine, plugin / "pcb_optimizer" / "bin" / EXE)
+        try:
+            shutil.rmtree(plugin)
+        except PermissionError as e:
+            raise SystemExit(f"cannot replace {plugin}: close KiCad and try again ({e})") from e
+    copy_plugin(plugin, engine, EXE)
     return plugin
+
+
+def copy_plugin(folder: Path, engine: Path, exe: str) -> None:
+    """Assemble a complete plugin folder around ``engine``."""
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "bin")
+    shutil.copytree(ROOT / "plugin", folder, ignore=ignore)
+    for package in ("pcb_optimizer", "kicad_adapter"):
+        shutil.copytree(ROOT / "python" / package, folder / package, ignore=ignore)
+    (folder / "pcb_optimizer" / "bin").mkdir()
+    shutil.copy2(engine, folder / "pcb_optimizer" / "bin" / exe)
 
 
 def main() -> int:

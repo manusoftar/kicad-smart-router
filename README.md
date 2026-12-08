@@ -33,16 +33,17 @@ claims it **and** an independent verifier agrees; locked items are never changed
 
 ## Install the KiCad button
 
-Needs a Rust toolchain on the machine where KiCad runs (no prebuilt releases yet):
+**From a package** (`dist/`, built with `python3 scripts/package.py`; no Rust needed to install):
+Windows: extract the `.zip` and run `install.cmd`, or copy `kicad_smart_router` into
+`Documents\KiCad\10.0\plugins`. Linux: `./install.sh`.
 
-```bash
-python3 scripts/install_plugin.py
-```
+**From source:** `python3 scripts/install_plugin.py`.
 
 Then in KiCad: *Preferences > Plugins*, enable the KiCad API; restart; open a board in the PCB
 editor. The first time KiCad prepares the plugin environment (needs internet), and one more restart
 may be needed for the button to appear. **Lock connectors and anything with a fixed mechanical
-position before running.**
+position before running.** Windows is not yet verified with a real KiCad
+(`docs/research/11-phase7-findings.md`).
 
 ## Develop
 
@@ -70,4 +71,5 @@ container; `target/` is git-ignored.
 
 ## Not decided yet
 
-Project license (no LICENSE file on purpose), PCM packaging (GitHub releases first), code signing.
+Project license (no LICENSE file on purpose: needed before publishing releases), PCM packaging
+(GitHub releases first), code signing.
