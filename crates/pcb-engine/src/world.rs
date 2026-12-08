@@ -355,6 +355,19 @@ impl Occupancy {
         }
     }
 
+    /// Inserted parts whose cells touch `area`, each once, in index order.
+    pub fn neighbours(&self, area: &Rect, out: &mut Vec<usize>) {
+        out.clear();
+        let (x0, x1, y0, y1) = self.range(area);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                out.extend_from_slice(&self.cells[(y * self.nx + x) as usize]);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+    }
+
     /// True when `shape` conflicts with any inserted part other than `skip`.
     pub fn conflicts(&self, shape: &PlacedShape, skip: usize, clearance: Nm) -> bool {
         let (x0, x1, y0, y1) = self.range(&shape.bounds.inflate(clearance));

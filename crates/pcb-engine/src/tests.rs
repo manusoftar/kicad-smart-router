@@ -463,6 +463,64 @@ mod routing {
         }
     }
 
+    fn open_connections(s: &Solution) -> usize {
+        s.unrouted
+            .iter()
+            .map(|u| {
+                let first = u.reason.split(' ').next().unwrap_or("");
+                first
+                    .parse::<usize>()
+                    .expect("reason starts with the count")
+            })
+            .sum()
+    }
+
+    #[test]
+    fn result_does_not_depend_on_the_thread_count() {
+        let d = chain(12, scattered);
+        let with = |threads| {
+            run(
+                &d,
+                &Config {
+                    threads: Some(threads),
+                    ..full(7)
+                },
+            )
+        };
+        assert_eq!(with(1), with(8));
+    }
+
+    #[test]
+    fn optimizing_never_routes_worse_than_leaving_the_layout_alone() {
+        for seed in 0..4u64 {
+            let mut rng = crate::rng::Rng::new(seed);
+            // A legal but cramped grid of parts with random connections, on one layer.
+            let mut d = chain(20, |i| pt(4 + 6 * (i as i64 % 5), 3 + 5 * (i as i64 / 5)));
+            d.board.outline = vec![pt(0, 0), pt(34, 0), pt(34, 22), pt(0, 22)];
+            d.constraints.track_width = Some(400_000);
+            for f in &mut d.footprints {
+                for p in &mut f.pads {
+                    p.net = Some(format!("n{}", rng.below(14)));
+                }
+            }
+            let alone = run(
+                &d,
+                &Config {
+                    placement: false,
+                    ..full(seed)
+                },
+            );
+            let joint = run(&d, &full(seed));
+            assert_all_legal(&d, &joint);
+            assert!(
+                open_connections(&joint) <= open_connections(&alone),
+                "seed {seed}: {} open after optimizing, {} before",
+                open_connections(&joint),
+                open_connections(&alone)
+            );
+        }
+    }
+
     #[test]
     fn locked_tracks_are_kept_and_respected() {
         let mut d = chain(12, scattered);

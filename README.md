@@ -2,11 +2,12 @@
 
 Joint placement and routing optimizer for KiCad 10+ (Windows and Linux). KiCad stays the design
 environment; this project adds an engine that can move/rotate components and route tracks as one
-coordinated optimization. Status: **Phase 5 (routing) done; placement and routing are not yet coupled.**
-The engine places footprints, then routes. Nets it cannot route are listed and the result is
-`incomplete`. Routing **removes all unlocked tracks and vias** and replaces them; lock what you want
-to keep. `Config(placement=False)` routes the layout as it is; `Config(routing=False)` only places.
-Dense boards are often not fully routed: see `docs/research/08-phase5-findings.md`.
+coordinated optimization. Status: **Phase 6 (joint placement and routing) done.**
+The engine tries several placements, routes each, and widens space where routing struggled. Nets it
+cannot route are listed and the result is `incomplete`. Routing **removes all unlocked tracks and
+vias** and replaces them; lock what you want to keep. `Config(placement=False)` routes the layout as
+it is; `Config(routing=False)` only places. Dense boards take minutes and may stay incomplete:
+see `docs/research/09-phase6-findings.md`.
 
 ## Architecture (decided in Phase 1, see `docs/00-architecture-report.md`)
 
@@ -18,7 +19,7 @@ KiCad 10 (IPC API) <-> Python adapter (kipy) <-> pcb_optimizer (Python facade)
 
 * `crates/pcb-geom`   integer-nanometre geometry primitives
 * `crates/pcb-model`  `Design` / `Solution` schema, protocol, validation, independent solution verifier
-* `crates/pcb-engine` optimizer: simulated-annealing placement and grid routing
+* `crates/pcb-engine` optimizer: simulated-annealing placement, grid routing and the joint loop
 * `crates/pcb-cli`    the sidecar executable `pcb-engine-cli`
 * `python/pcb_optimizer`  facade package (pure Python, no compiled modules)
 * `python/kicad_adapter`  KiCad IPC adapter: extract a board to a `Design`, apply a `Solution` safely (backup, one undo step, verification, DRC gate)

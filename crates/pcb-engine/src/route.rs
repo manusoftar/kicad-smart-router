@@ -581,6 +581,13 @@ impl Router {
 pub struct RoutingResult {
     pub routes: Vec<Route>,
     pub unrouted: Vec<Unrouted>,
+    /// Connections left open, over all nets.
+    pub missing: usize,
+    /// Total length of new tracks.
+    pub length: Nm,
+    pub vias: usize,
+    /// Per footprint, how much routing struggled around it (0 = not at all).
+    pub heat: Vec<f32>,
     pub diagnostics: Vec<String>,
 }
 
@@ -761,6 +768,9 @@ pub fn route(
 
     let mut routes = Vec::new();
     let mut unrouted = Vec::new();
+    let mut open = 0;
+    // Pads of unfinished nets mark their footprints as trouble spots.
+    let mut heat = vec![0.0f32; design.footprints.len()];
     for (job, r) in jobs.iter().zip(&routed) {
         let net = &design.nets[job.net].id;
         let connections = job.terminals.len() + job.unreachable;
@@ -771,6 +781,14 @@ pub fn route(
                 r.missing
             };
         if missing > 0 {
+            open += missing;
+            for (f, h) in design.footprints.iter().zip(&mut heat) {
+                *h += f
+                    .pads
+                    .iter()
+                    .filter(|p| p.net.as_deref() == Some(net.as_str()))
+                    .count() as f32;
+            }
             let reason = if job.unreachable > 0 {
                 format!(
                     "{missing} of {} connections missing; {} pad(s) cannot be reached with this \
@@ -801,7 +819,30 @@ pub fn route(
             ));
         }
     }
+    // Plus the congestion negotiated around each footprint.
+    for (shape, h) in shapes.iter().zip(&mut heat) {
+        let area = shape.bounds.inflate(1_500_000);
+        let (mut sum, mut count) = (0.0, 0u32);
+        grid.each_in(&area, |x, y, _| {
+            for l in 0..grid.layers {
+                sum += router.history[grid.node(l, x, y) as usize];
+                count += 1;
+            }
+        });
+        if count > 0 {
+            *h += sum / count as f32;
+        }
+    }
+    let length = routes
+        .iter()
+        .flat_map(|r| &r.tracks)
+        .map(|t| ((t.end.x - t.start.x) as f64).hypot((t.end.y - t.start.y) as f64) as Nm)
+        .sum();
     Ok(RoutingResult {
+        missing: open,
+        length,
+        vias: routes.iter().map(|r| r.vias.len()).sum(),
+        heat,
         routes,
         unrouted,
         diagnostics,

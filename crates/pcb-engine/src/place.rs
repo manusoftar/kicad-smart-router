@@ -30,6 +30,17 @@ pub struct Layout {
     pub occupancy: Occupancy,
 }
 
+impl Layout {
+    /// The layout with every part at `state` (which must be legal where parts may move).
+    pub fn at(world: &World, state: Vec<State>) -> Self {
+        let mut occupancy = Occupancy::new(world);
+        for (i, &s) in state.iter().enumerate() {
+            occupancy.insert(i, world.shape(i, s));
+        }
+        Layout { state, occupancy }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unplaceable(pub usize);
 
@@ -218,9 +229,57 @@ struct Annealer<'w, 'd> {
     /// Largest translation per axis, in nm.
     range: Nm,
     touched: Vec<usize>,
+    /// Routing space wanted around each part; all zero = wirelength only.
+    halo: &'w [Nm],
+    max_halo: Nm,
+    near: Vec<usize>,
 }
 
 impl Annealer<'_, '_> {
+    /// Cost of `a` and `b` eating into each other's routing space: 1 mm2 of overlap weighs as
+    /// much as 1 mm of wire.
+    fn crowding(&self, i: usize, a: State, j: usize, b: State) -> Nm {
+        let vi = &self.world.parts[i].variants[a.variant].shape;
+        let vj = &self.world.parts[j].variants[b.variant].shape;
+        if vi.side != vj.side && vi.holes.is_empty() && vj.holes.is_empty() {
+            return 0;
+        }
+        let ra = self.world.bounds(i, a).inflate(self.halo[i]);
+        let rb = self.world.bounds(j, b).inflate(self.halo[j]);
+        let w = ra.max.x.min(rb.max.x) - ra.min.x.max(rb.min.x);
+        let h = ra.max.y.min(rb.max.y) - ra.min.y.max(rb.min.y);
+        if w <= 0 || h <= 0 {
+            return 0;
+        }
+        (i128::from(w) * i128::from(h) / 1_000_000) as Nm
+    }
+
+    /// Crowding involving the changed parts, with them at the given states.
+    fn crowding_of(&mut self, changes: &[(usize, State)]) -> Nm {
+        if self.max_halo == 0 {
+            return 0;
+        }
+        let mut total = 0;
+        let mut near = std::mem::take(&mut self.near);
+        for &(i, s) in changes {
+            let area = self
+                .world
+                .bounds(i, s)
+                .inflate(self.halo[i] + self.max_halo);
+            self.layout.occupancy.neighbours(&area, &mut near);
+            for &j in &near {
+                if changes.iter().all(|&(k, _)| k != j) {
+                    total += self.crowding(i, s, j, self.layout.state[j]);
+                }
+            }
+        }
+        if let [(i, a), (j, b)] = *changes {
+            total += self.crowding(i, a, j, b);
+        }
+        self.near = near;
+        total
+    }
+
     fn propose(&mut self) -> Option<Move> {
         let i = self.movable[self.rng.below(self.movable.len())];
         let s = self.layout.state[i];
@@ -329,6 +388,7 @@ impl Annealer<'_, '_> {
         for &(i, s) in changes {
             self.layout.state[i] = s;
         }
+        let crowding = self.crowding_of(changes) - self.crowding_of(&old);
         let new_costs: Vec<Nm> = self
             .touched
             .iter()
@@ -339,7 +399,8 @@ impl Annealer<'_, '_> {
             .iter()
             .zip(&new_costs)
             .map(|(&n, &c)| c - self.net_cost[n])
-            .sum();
+            .sum::<Nm>()
+            + crowding;
 
         let mut ok = accept(&mut self.rng, delta);
         if ok {
@@ -405,9 +466,18 @@ impl Annealer<'_, '_> {
     }
 }
 
+/// How to anneal.
+pub struct Plan<'a> {
+    pub seed: u64,
+    pub moves: u64,
+    /// Routing space wanted around each part (see [`Annealer::crowding`]).
+    pub halo: &'a [Nm],
+    /// Scales the starting temperature: 1 explores from scratch, small values only touch up.
+    pub heat: f64,
+}
+
 pub struct Outcome {
     pub state: Vec<State>,
-    pub moves_tried: u64,
 }
 
 pub fn default_moves(movable: usize) -> u64 {
@@ -419,10 +489,15 @@ pub fn default_moves(movable: usize) -> u64 {
 pub fn anneal(
     world: &World,
     layout: Layout,
-    seed: u64,
-    moves: u64,
+    plan: &Plan,
     control: &mut dyn FnMut(f64) -> Control,
 ) -> Result<Outcome, Aborted> {
+    let Plan {
+        seed,
+        moves,
+        halo,
+        heat,
+    } = *plan;
     let movable: Vec<usize> = (0..world.parts.len())
         .filter(|&i| world.parts[i].fixed.is_none())
         .collect();
@@ -433,10 +508,7 @@ pub fn anneal(
     let mut best_state = layout.state.clone();
     let mut best_cost = cost;
     if movable.is_empty() || world.nets.is_empty() || moves == 0 {
-        return Ok(Outcome {
-            state: best_state,
-            moves_tried: 0,
-        });
+        return Ok(Outcome { state: best_state });
     }
     let Rect { min, max } = world.board;
     let full_range = (max.x - min.x).max(max.y - min.y);
@@ -449,9 +521,24 @@ pub fn anneal(
         rng: Rng::new(seed),
         range: full_range / 2,
         touched: Vec::new(),
+        halo,
+        max_halo: halo.iter().copied().max().unwrap_or(0),
+        near: Vec::new(),
     };
+    // The cost includes crowding; count each pair once.
+    let mut crowded = 0;
+    for i in 0..world.parts.len() {
+        if a.max_halo == 0 {
+            break;
+        }
+        for j in i + 1..world.parts.len() {
+            crowded += a.crowding(i, a.layout.state[i], j, a.layout.state[j]);
+        }
+    }
+    a.cost += crowded;
+    best_cost += crowded;
 
-    let t0 = a.starting_temperature();
+    let t0 = (a.starting_temperature() * heat).max(1.0);
     let t_end = (t0 * 1e-3).max(1.0);
     // The last tenth is pure descent.
     let hot = moves - moves / 10;
@@ -493,8 +580,5 @@ pub fn anneal(
             }
         }
     }
-    Ok(Outcome {
-        state: best_state,
-        moves_tried: done,
-    })
+    Ok(Outcome { state: best_state })
 }

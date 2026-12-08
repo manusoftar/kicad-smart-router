@@ -1,19 +1,19 @@
-//! Optimization engine: placement (legalize + anneal), then grid routing of the result.
+//! Optimization engine: placement (legalize + anneal), grid routing, and a joint loop in which
+//! routing trouble feeds back into placement (see [`joint`]).
 //!
-//! The two stages are sequential: routing failures do not yet feed back into placement.
 //! Routing replaces all unlocked copper; locked copper is never touched.
 
+mod joint;
 mod place;
 mod rng;
 mod route;
 mod world;
 
-use pcb_model::geometry::Pose;
+use joint::{Context, optimize_jointly, placements, thread_count};
 use pcb_model::{
-    Config, Design, DesignError, Placement, Solution, Status, Unrouted, finalize, validate_design,
+    Config, Design, DesignError, Solution, Status, Unrouted, finalize, validate_design,
 };
-use place::{Control, Unplaceable, anneal, default_moves, legalize_or_keep};
-use route::route;
+use place::{Unplaceable, default_moves, legalize_or_keep};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use world::{Fixed, State, World};
@@ -104,8 +104,9 @@ pub fn optimize(
         _ => deadline,
     };
 
-    let state = if !config.placement {
-        original.clone()
+    // The legal layout to start from, and how many annealing moves each candidate gets.
+    let (start, moves) = if !config.placement {
+        (original.clone(), 0)
     } else {
         progress("legalize", Some(0.0), "making the layout legal".into());
         match legalize_or_keep(&mut world) {
@@ -114,7 +115,7 @@ pub fn optimize(
                     "no legal position found for {}: layout left unchanged",
                     design.footprints[i].reference
                 ));
-                original.clone()
+                (original.clone(), 0)
             }
             Ok((layout, relocated)) => {
                 let crowded: Vec<&str> = world
@@ -136,53 +137,41 @@ pub fn optimize(
                         relocated.len()
                     ));
                 }
-                if cancelled() {
-                    return Err(EngineError::Cancelled);
-                }
                 let movable = world.parts.iter().filter(|p| p.fixed.is_none()).count();
                 let moves = config
                     .budget
                     .max_iterations
                     .unwrap_or_else(|| default_moves(movable));
-                let mut last_report = -1.0f64;
-                let outcome = anneal(&world, layout, config.seed, moves, &mut |fraction| {
-                    if cancelled() {
-                        return Control::Abort;
-                    }
-                    if place_deadline.is_some_and(|d| Instant::now() >= d) {
-                        return Control::Finish;
-                    }
-                    if fraction - last_report >= 0.05 {
-                        last_report = fraction;
-                        progress("place", Some(fraction), "optimizing placement".into());
-                    }
-                    Control::Continue
-                })
-                .map_err(|_| EngineError::Cancelled)?;
-                diagnostics.push(format!("annealing moves tried: {}", outcome.moves_tried));
-                outcome.state
+                (layout.state, moves)
             }
         }
     };
+    if cancelled() {
+        return Err(EngineError::Cancelled);
+    }
 
-    let placements: Vec<Placement> = design
-        .footprints
-        .iter()
-        .enumerate()
-        .map(|(i, f)| {
-            let s = state[i];
-            Placement {
-                footprint: f.id.clone(),
-                position: s.position,
-                rotation_mdeg: if s.variant == 0 {
-                    f.rotation_mdeg
-                } else {
-                    world.parts[i].variants[s.variant].rotation_mdeg
-                },
-                side: f.side,
-            }
-        })
-        .collect();
+    let context = Context {
+        design,
+        world: &world,
+        routing: config.routing,
+        threads: thread_count(config.threads),
+        cancel,
+        place_deadline,
+        deadline,
+    };
+    let outcome = optimize_jointly(&context, &original, &start, config.seed, moves, on_progress)?;
+    if outcome.candidates > 1 {
+        diagnostics.push(format!(
+            "joint optimization: {} candidate(s) in {} round(s)",
+            outcome.candidates, outcome.rounds
+        ));
+    }
+    let state = outcome.best.state;
+    if config.placement && config.routing && state == original {
+        diagnostics.push("footprints were not moved: the current layout routed best".into());
+    }
+
+    let placements = placements(&world, design, &state);
 
     let moved = state != original;
     let has_nets = !world.nets.is_empty();
@@ -220,23 +209,7 @@ pub fn optimize(
         world.total_hpwl(&state) as f64 / 1e6
     ));
 
-    let (routes, unrouted) = if config.routing {
-        let poses: Vec<Pose> = placements.iter().map(Pose::of_placement).collect();
-        let mut last_report = -1.0f64;
-        let result = route(design, &poses, &mut |fraction| {
-            if cancelled() {
-                return Control::Abort;
-            }
-            if deadline.is_some_and(|d| Instant::now() >= d) {
-                return Control::Finish;
-            }
-            if fraction - last_report >= 0.05 {
-                last_report = fraction;
-                progress("route", Some(fraction), "routing".into());
-            }
-            Control::Continue
-        })
-        .map_err(|_| EngineError::Cancelled)?;
+    let (routes, unrouted) = if let Some(result) = outcome.best.routing {
         diagnostics.extend(result.diagnostics);
         (result.routes, result.unrouted)
     } else {
@@ -251,7 +224,11 @@ pub fn optimize(
         (Vec::new(), unrouted)
     };
 
-    progress("done", Some(1.0), "finished".into());
+    on_progress(Progress {
+        stage: "done".into(),
+        fraction: Some(1.0),
+        message: "finished".into(),
+    });
     let solution = Solution {
         status: if unrouted.is_empty() {
             Status::Complete
