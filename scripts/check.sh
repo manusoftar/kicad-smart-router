@@ -13,7 +13,7 @@ if [ ! -x .venv/bin/python ]; then
   python3 -m venv .venv
   .venv/bin/pip install -q -e "python[dev]"
 fi
-.venv/bin/ruff check python
+.venv/bin/ruff check python scripts plugin
 .venv/bin/python -m pytest python/tests -q
 if [ "${1:-}" = "--kicad" ]; then
   .venv/bin/pip install -q -e "python[kicad]"

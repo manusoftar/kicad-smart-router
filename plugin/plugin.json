@@ -1,0 +1,19 @@
+{
+  "$schema": "https://go.kicad.org/api/schemas/v1",
+  "identifier": "org.kicad-smart-router.plugin",
+  "name": "KiCad Smart Router",
+  "description": "Joint component placement and track routing",
+  "runtime": { "type": "python" },
+  "actions": [
+    {
+      "identifier": "optimize",
+      "name": "Smart Router: place and route",
+      "description": "Place components and route tracks; nothing changes until you confirm",
+      "show-button": true,
+      "scopes": ["pcb"],
+      "entrypoint": "run.py",
+      "icons-light": ["icon-24.png", "icon-48.png"],
+      "icons-dark": ["icon-24.png", "icon-48.png"]
+    }
+  ]
+}

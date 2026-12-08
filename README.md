@@ -23,12 +23,26 @@ KiCad 10 (IPC API) <-> Python adapter (kipy) <-> pcb_optimizer (Python facade)
 * `crates/pcb-cli`    the sidecar executable `pcb-engine-cli`
 * `python/pcb_optimizer`  facade package (pure Python, no compiled modules)
 * `python/kicad_adapter`  KiCad IPC adapter: extract a board to a `Design`, apply a `Solution` safely (backup, one undo step, verification, DRC gate)
+* `plugin/`           the KiCad toolbar button (IPC plugin); `scripts/install_plugin.py` installs it
 * `spikes/`           throwaway research code (excluded from the workspace)
 * `docs/`             architecture report and evidence (`docs/research/`)
 
 Hard rules baked into the foundation: single-sided mode forbids vias, jumpers and second-layer
 copper (rejected on input, re-checked on output); a solution is `complete` only if the engine
 claims it **and** an independent verifier agrees; locked items are never changed.
+
+## Install the KiCad button
+
+Needs a Rust toolchain on the machine where KiCad runs (no prebuilt releases yet):
+
+```bash
+python3 scripts/install_plugin.py
+```
+
+Then in KiCad: *Preferences > Plugins*, enable the KiCad API; restart; open a board in the PCB
+editor. The first time KiCad prepares the plugin environment (needs internet), and one more restart
+may be needed for the button to appear. **Lock connectors and anything with a fixed mechanical
+position before running.**
 
 ## Develop
 

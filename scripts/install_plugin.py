@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Build the engine and install the KiCad plugin for the current user.
+
+Usage:  python3 scripts/install_plugin.py [--dest DIR] [--engine FILE]
+
+--dest    KiCad's plugin directory (default: the standard one for this system)
+--engine  use an already built engine instead of running cargo
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+NAME = "kicad_smart_router"
+EXE = "pcb-engine-cli.exe" if sys.platform == "win32" else "pcb-engine-cli"
+
+
+def default_dest() -> Path:
+    if sys.platform == "win32":
+        return Path.home() / "Documents" / "KiCad" / "10.0" / "plugins"
+    data = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+    return Path(data) / "kicad" / "10.0" / "plugins"
+
+
+def build_engine() -> Path:
+    subprocess.run(["cargo", "build", "--release", "-p", "pcb-cli"], cwd=ROOT, check=True)
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
+    return target / "release" / EXE
+
+
+def install(dest: Path, engine: Path) -> Path:
+    plugin = dest / NAME
+    if plugin.exists():
+        if not (plugin / "plugin.json").is_file():
+            raise SystemExit(f"{plugin} exists and is not a plugin; not touching it")
+        shutil.rmtree(plugin)
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "bin")
+    shutil.copytree(ROOT / "plugin", plugin, ignore=ignore)
+    for package in ("pcb_optimizer", "kicad_adapter"):
+        shutil.copytree(ROOT / "python" / package, plugin / package, ignore=ignore)
+    (plugin / "pcb_optimizer" / "bin").mkdir()
+    shutil.copy2(engine, plugin / "pcb_optimizer" / "bin" / EXE)
+    return plugin
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--dest", type=Path, default=default_dest())
+    parser.add_argument("--engine", type=Path)
+    args = parser.parse_args()
+    engine = args.engine or build_engine()
+    if not engine.is_file():
+        raise SystemExit(f"engine not found: {engine}")
+    plugin = install(args.dest, engine)
+    print(f"""Installed in {plugin}
+
+In KiCad 10:
+  1. Preferences > Plugins: tick "Enable KiCad API" and check the Python interpreter path.
+  2. Restart KiCad and open your board in the PCB editor.
+     The first time, KiCad prepares the plugin environment (needs internet) and the button
+     may only appear after restarting KiCad once more.""")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

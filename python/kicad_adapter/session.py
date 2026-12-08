@@ -29,10 +29,10 @@ def check_version(version_text: str, minimum: Tuple[int, int] = MIN_KICAD) -> Tu
     return v
 
 
-def connect(minimum: Tuple[int, int] = MIN_KICAD):
+def connect(minimum: Tuple[int, int] = MIN_KICAD, timeout_ms: int = 10_000):
     """Return ``(kicad, board)`` for the running KiCad's open PCB, after the version gate."""
     from kipy import KiCad
 
-    kicad = KiCad()
+    kicad = KiCad(timeout_ms=timeout_ms)
     check_version(str(kicad.get_version()), minimum)
     return kicad, kicad.get_board()
