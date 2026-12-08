@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pcb-optimizer"
+version = "0.1.0"
+description = "Python facade for the KiCad smart placement and routing engine (sidecar executable)"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+kicad = ["kicad-python>=0.8"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[tool.setuptools.packages.find]
+include = ["pcb_optimizer*", "kicad_adapter*"]
+
+[tool.setuptools.package-data]
+pcb_optimizer = ["bin/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["kicad: needs a real KiCad 10 (kicad-cli, pcbnew, Xvfb); skipped when unavailable"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["UP006", "UP007", "UP035", "UP045"]  # keep typing.List/Optional for Python 3.9 support

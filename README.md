@@ -1,0 +1,57 @@
+# KiCad Smart Router
+
+Joint placement and routing optimizer for KiCad 10+ (Windows and Linux). KiCad stays the design
+environment; this project adds an engine that can move/rotate components and route tracks as one
+coordinated optimization. Status: **Phase 4 (placement) done. No routing exists yet.**
+The engine moves and rotates footprints to shorten wirelength and lists every net as unrouted
+(`incomplete`). Moving footprints removes all unlocked tracks and vias, which are **not** re-routed.
+See `docs/research/07-phase4-findings.md`.
+
+## Architecture (decided in Phase 1, see `docs/00-architecture-report.md`)
+
+```
+KiCad 10 (IPC API) <-> Python adapter (kipy) <-> pcb_optimizer (Python facade)
+                                                      | spawns, NDJSON over stdin/stdout
+                                              pcb-engine-cli (Rust sidecar)
+```
+
+* `crates/pcb-geom`   integer-nanometre geometry primitives
+* `crates/pcb-model`  `Design` / `Solution` schema, protocol, validation, independent solution verifier
+* `crates/pcb-engine` optimizer: legalization and simulated-annealing placement (no router yet)
+* `crates/pcb-cli`    the sidecar executable `pcb-engine-cli`
+* `python/pcb_optimizer`  facade package (pure Python, no compiled modules)
+* `python/kicad_adapter`  KiCad IPC adapter: extract a board to a `Design`, apply a `Solution` safely (backup, one undo step, verification, DRC gate)
+* `spikes/`           throwaway research code (excluded from the workspace)
+* `docs/`             architecture report and evidence (`docs/research/`)
+
+Hard rules baked into the foundation: single-sided mode forbids vias, jumpers and second-layer
+copper (rejected on input, re-checked on output); a solution is `complete` only if the engine
+claims it **and** an independent verifier agrees; locked items are never changed.
+
+## Develop
+
+Dev Container (Ubuntu 24.04) provides Rust and Python. Then:
+
+```bash
+scripts/check.sh          # fmt, clippy, Rust tests, build sidecar, ruff, Python tests
+cargo build --release -p pcb-cli
+```
+
+Python usage:
+
+```python
+import pcb_optimizer as po
+solution = po.Optimizer(po.Config(seed=1)).optimize(design, on_progress=print)
+solution.is_complete   # True only for a verified, fully connected result
+```
+
+The facade finds the sidecar via `engine_path=`, `$PCB_ENGINE_PATH`, `pcb_optimizer/bin/`, or
+`target/{release,debug}/`.
+
+KiCad integration tests (`scripts/check.sh --kicad`) need KiCad 10 and Xvfb
+(`scripts/setup-kicad-test-env.sh`); they start their own hermetic KiCad. Note: `CARGO_TARGET_DIR` is set to `./target` by the dev
+container; `target/` is git-ignored.
+
+## Not decided yet
+
+Project license (no LICENSE file on purpose), PCM packaging (GitHub releases first), code signing.

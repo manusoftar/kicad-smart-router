@@ -1,0 +1,19 @@
+services:
+  dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    platform: linux/amd64
+    image: kicad-smart-router-dev
+    command: sleep infinity
+    init: true
+    volumes:
+      - ..:/workspaces/Kicad_smart_router:cached
+      - cargo-registry:/usr/local/cargo/registry
+      - claude-config:/home/ubuntu/.claude
+    environment:
+      - CARGO_TARGET_DIR=/workspaces/Kicad_smart_router/target
+
+volumes:
+  cargo-registry:
+  claude-config:

@@ -1,0 +1,20 @@
+[package]
+name = "pcb-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+pcb-geom.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[features]
+testutil = []
+
+[lints]
+workspace = true

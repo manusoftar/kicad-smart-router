@@ -1,0 +1,29 @@
+{
+  "name": "Kicad Smart Router",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "dev",
+  "workspaceFolder": "/workspaces/Kicad_smart_router",
+  "remoteUser": "ubuntu",
+  "shutdownAction": "stopCompose",
+  "postCreateCommand": "sudo chown -R ubuntu:ubuntu /home/ubuntu/.claude /usr/local/cargo/registry && rustc --version && python3 --version && gcc --version | head -1",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "anthropic.claude-code",
+        "rust-lang.rust-analyzer",
+        "tamasfe.even-better-toml",
+        "vadimcn.vscode-lldb",
+        "ms-python.python",
+        "ms-vscode.cpptools",
+        "ms-vscode.cmake-tools",
+        "editorconfig.editorconfig"
+      ],
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "bash",
+        "rust-analyzer.check.command": "clippy",
+        "python.defaultInterpreterPath": "/usr/bin/python3",
+        "files.eol": "\n"
+      }
+    }
+  }
+}

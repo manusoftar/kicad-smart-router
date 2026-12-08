@@ -1,0 +1,17 @@
+[package]
+name = "pcb-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+pcb-geom.workspace = true
+pcb-model.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+pcb-model = { workspace = true, features = ["testutil"] }
+
+[lints]
+workspace = true

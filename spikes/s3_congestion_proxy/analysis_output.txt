@@ -1,0 +1,119 @@
+== A. per-bin agreement within a placement (Spearman, RUDY vs routed demand, iteration 0) ==
+  sonde     mean 0.60  min 0.55  max 0.65
+  pic       mean 0.52  min 0.44  max 0.57
+  hier      mean 0.61  min 0.56  max 0.66
+  stickhub  mean 0.85  min 0.83  max 0.86
+  mixer     mean 0.56  min 0.54  max 0.58
+  interf    mean 0.71  min 0.67  max 0.73
+
+== B. ranking placements of the same board: Spearman(proxy, router outcome), per board ==
+  board     proxy         ovf0      unr       wl        
+  sonde     hpwl          0.55      nan       0.85      
+  sonde     rudy_ovf_0.15 0.72      nan       0.93      
+  sonde     rudy_ovf_0.25 0.55      nan       0.81      
+  sonde     rudy_ovf_0.4  0.44      nan       0.49      
+  sonde     rudy_p95      0.77      nan       0.79      
+  sonde     rudy_max_util 0.34      nan       0.03      
+  pic       hpwl          0.76      nan       0.99      
+  pic       rudy_ovf_0.15 0.15      nan       0.04      
+  pic       rudy_ovf_0.25 0.52      nan       0.52      
+  pic       rudy_ovf_0.4  0.52      nan       0.52      
+  pic       rudy_p95      0.21      nan       0.22      
+  pic       rudy_max_util 0.10      nan       0.10      
+  hier      hpwl          0.98      nan       0.95      
+  hier      rudy_ovf_0.15 0.87      nan       0.89      
+  hier      rudy_ovf_0.25 0.71      nan       0.72      
+  hier      rudy_ovf_0.4  nan       nan       nan       
+  hier      rudy_p95      0.87      nan       0.85      
+  hier      rudy_max_util 0.61      nan       0.64      
+  stickhub  hpwl          0.78      0.17      0.90      
+  stickhub  rudy_ovf_0.15 0.78      0.29      0.93      
+  stickhub  rudy_ovf_0.25 0.82      0.29      0.94      
+  stickhub  rudy_ovf_0.4  0.44      0.52      0.64      
+  stickhub  rudy_p95      0.29      0.52      0.43      
+  stickhub  rudy_max_util -0.13     0.52      -0.09     
+  mixer     hpwl          0.78      nan       0.89      
+  mixer     rudy_ovf_0.15 -0.44     nan       -0.72     
+  mixer     rudy_ovf_0.25 -0.64     nan       -0.83     
+  mixer     rudy_ovf_0.4  -0.60     nan       -0.81     
+  mixer     rudy_p95      0.21      nan       -0.05     
+  mixer     rudy_max_util -0.32     nan       -0.12     
+  interf    hpwl          0.62      nan       0.93      
+  interf    rudy_ovf_0.15 0.72      nan       0.88      
+  interf    rudy_ovf_0.25 0.77      nan       0.78      
+  interf    rudy_ovf_0.4  0.80      nan       0.58      
+  interf    rudy_p95      0.82      nan       0.79      
+  interf    rudy_max_util 0.52      nan       0.52      
+
+== C. mean over boards of the per-board Spearman (higher = better ranking of placements) ==
+  proxy         ovf0      unr       wl        
+  hpwl          0.75      0.17      0.92      
+  rudy_ovf_0.15 0.46      0.29      0.49      
+  rudy_ovf_0.25 0.45      0.29      0.49      
+  rudy_ovf_0.4  0.32      0.52      0.28      
+  rudy_p95      0.53      0.52      0.51      
+  rudy_max_util 0.19      0.52      0.18      
+
+== D. raw table (board, variant, scale mm, hpwl, rudy_ovf_0.25, ovf0, unrouted_final, converged, wl, ms) ==
+  sonde     v0 s0   hpwl     620  rudy    21.6  ovf0   12  unr  0  conv True  wl    2026     18ms
+  sonde     v1 s1   hpwl     620  rudy    23.8  ovf0   15  unr  0  conv True  wl    2035     17ms
+  sonde     v2 s2   hpwl     622  rudy    18.9  ovf0   12  unr  0  conv True  wl    2015     18ms
+  sonde     v3 s3   hpwl     640  rudy    24.9  ovf0   17  unr  0  conv True  wl    2026     15ms
+  sonde     v4 s5   hpwl     633  rudy    19.5  ovf0    6  unr  0  conv True  wl    2028     15ms
+  sonde     v5 s8   hpwl     645  rudy    26.9  ovf0    9  unr  0  conv True  wl    2053     12ms
+  sonde     v6 s12  hpwl     662  rudy    25.6  ovf0   24  unr  0  conv True  wl    2080     21ms
+  sonde     v7 s18  hpwl     712  rudy    37.8  ovf0   16  unr  0  conv True  wl    2107     22ms
+  sonde     v8 s26  hpwl     679  rudy    36.7  ovf0   25  unr  0  conv True  wl    2094     26ms
+  sonde     v9 s40  hpwl     724  rudy    25.0  ovf0   17  unr  0  conv True  wl    2152     20ms
+  pic       v0 s0   hpwl    1489  rudy     0.0  ovf0   20  unr  0  conv True  wl    4317     46ms
+  pic       v1 s1   hpwl    1510  rudy     0.0  ovf0   18  unr  0  conv True  wl    4339     57ms
+  pic       v2 s2   hpwl    1502  rudy     0.0  ovf0   10  unr  0  conv True  wl    4336     52ms
+  pic       v3 s3   hpwl    1541  rudy     0.0  ovf0   21  unr  0  conv True  wl    4390     57ms
+  pic       v4 s5   hpwl    1619  rudy     0.0  ovf0   16  unr  0  conv True  wl    4496     57ms
+  pic       v5 s8   hpwl    1593  rudy     0.0  ovf0   18  unr  0  conv True  wl    4389     76ms
+  pic       v6 s12  hpwl    1650  rudy     0.0  ovf0   22  unr  0  conv True  wl    4516     75ms
+  pic       v7 s18  hpwl    1767  rudy     0.0  ovf0   31  unr  0  conv True  wl    4681     94ms
+  pic       v8 s26  hpwl    1888  rudy     0.0  ovf0   34  unr  0  conv False wl    4863    114ms
+  pic       v9 s40  hpwl    2041  rudy     2.2  ovf0   41  unr  0  conv False wl    5061    114ms
+  hier      v0 s0   hpwl    1239  rudy     0.0  ovf0   13  unr  0  conv True  wl    3690     43ms
+  hier      v1 s1   hpwl    1260  rudy     0.8  ovf0   10  unr  0  conv True  wl    3706     22ms
+  hier      v2 s2   hpwl    1265  rudy     0.2  ovf0   14  unr  0  conv True  wl    3672     45ms
+  hier      v3 s3   hpwl    1286  rudy     1.4  ovf0   15  unr  0  conv True  wl    3719     36ms
+  hier      v4 s5   hpwl    1359  rudy     3.9  ovf0   16  unr  0  conv True  wl    3804     30ms
+  hier      v5 s8   hpwl    1354  rudy     0.4  ovf0   16  unr  0  conv True  wl    3810     57ms
+  hier      v6 s12  hpwl    1456  rudy     1.1  ovf0   18  unr  0  conv True  wl    3935     41ms
+  hier      v7 s18  hpwl    1458  rudy     3.3  ovf0   22  unr  0  conv True  wl    3948     39ms
+  hier      v8 s26  hpwl    1911  rudy     9.6  ovf0   42  unr  0  conv True  wl    4404     90ms
+  hier      v9 s40  hpwl    2046  rudy     1.6  ovf0   43  unr  0  conv True  wl    4560     71ms
+  stickhub  v0 s0   hpwl     478  rudy   236.2  ovf0  206  unr  5  conv False wl    1092     82ms
+  stickhub  v1 s1   hpwl     482  rudy   235.2  ovf0  212  unr  5  conv False wl    1113     85ms
+  stickhub  v2 s2   hpwl     482  rudy   238.4  ovf0  215  unr  5  conv False wl    1117     94ms
+  stickhub  v3 s3   hpwl     487  rudy   237.9  ovf0  209  unr  5  conv False wl    1115     80ms
+  stickhub  v4 s5   hpwl     485  rudy   237.4  ovf0  206  unr  5  conv False wl    1112    104ms
+  stickhub  v5 s8   hpwl     521  rudy   249.9  ovf0  247  unr  5  conv False wl    1168    100ms
+  stickhub  v6 s12  hpwl     536  rudy   257.0  ovf0  223  unr  5  conv False wl    1174     84ms
+  stickhub  v7 s18  hpwl     514  rudy   249.8  ovf0  233  unr  6  conv False wl    1149    100ms
+  stickhub  v8 s26  hpwl     518  rudy   240.6  ovf0  245  unr  5  conv False wl    1147     92ms
+  stickhub  v9 s40  hpwl     478  rudy   235.0  ovf0  206  unr  5  conv False wl    1106     81ms
+  mixer     v0 s0   hpwl    3350  rudy   152.9  ovf0   52  unr 20  conv False wl    4032   2559ms
+  mixer     v1 s1   hpwl    3371  rudy   142.7  ovf0   73  unr 20  conv False wl    4092   2642ms
+  mixer     v2 s2   hpwl    3365  rudy   137.3  ovf0   63  unr 20  conv False wl    4089   2668ms
+  mixer     v3 s3   hpwl    3414  rudy   138.9  ovf0   62  unr 20  conv False wl    4068   2598ms
+  mixer     v4 s5   hpwl    3355  rudy   131.2  ovf0   73  unr 20  conv False wl    4094   2605ms
+  mixer     v5 s8   hpwl    3514  rudy    93.4  ovf0   61  unr 20  conv False wl    4246   2670ms
+  mixer     v6 s12  hpwl    3647  rudy    81.1  ovf0  107  unr 20  conv False wl    4350   2670ms
+  mixer     v7 s18  hpwl    3944  rudy    69.5  ovf0  126  unr 20  conv False wl    4707   2733ms
+  mixer     v8 s26  hpwl    4185  rudy    78.2  ovf0  180  unr 20  conv False wl    4926   2651ms
+  mixer     v9 s40  hpwl    4427  rudy    96.1  ovf0  211  unr 20  conv False wl    5242   2815ms
+  interf    v0 s0   hpwl    4374  rudy   728.0  ovf0  229  unr  0  conv True  wl    8794    276ms
+  interf    v1 s1   hpwl    4382  rudy   741.7  ovf0  205  unr  0  conv False wl    8843    313ms
+  interf    v2 s2   hpwl    4388  rudy   722.6  ovf0  197  unr  0  conv True  wl    8791    231ms
+  interf    v3 s3   hpwl    4440  rudy   709.3  ovf0  203  unr  0  conv True  wl    8848    224ms
+  interf    v4 s5   hpwl    4384  rudy   777.6  ovf0  197  unr  0  conv True  wl    8844    287ms
+  interf    v5 s8   hpwl    6808  rudy  2344.0  ovf0 1176  unr  0  conv False wl   12018   2641ms
+  interf    v6 s12  hpwl    5651  rudy   929.6  ovf0  466  unr  0  conv False wl   10278    870ms
+  interf    v7 s18  hpwl    6407  rudy  2335.6  ovf0 1265  unr  0  conv False wl   11646   2117ms
+  interf    v8 s26  hpwl    4348  rudy   732.1  ovf0  221  unr  0  conv False wl    8761    290ms
+  interf    v9 s40  hpwl    4824  rudy   807.1  ovf0  299  unr  0  conv True  wl    9340    317ms
+
+converged runs: 33 / 60
