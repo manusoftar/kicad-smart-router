@@ -18,7 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use world::{Fixed, State, World};
 
-pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Crate version plus the packaging build number ("0.1.0 build 7", or "build dev").
+pub const ENGINE_VERSION: &str = env!("KSR_ENGINE_VERSION");
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Progress {
@@ -59,8 +60,30 @@ pub fn optimize(
         return Err(EngineError::Cancelled);
     }
 
+    // The wanted gap between components may not fit: use the largest one that does.
+    let relaxed: Design;
+    let mut gap_note = None;
+    let design = match config
+        .placement
+        .then(|| usable_gap(design))
+        .flatten()
+        .filter(|&g| g != design.constraints.courtyard_gap)
+    {
+        Some(g) => {
+            gap_note = Some(format!(
+                "not everything fits with a {:.1} mm gap between components: using {:.1} mm",
+                design.constraints.courtyard_gap as f64 / 1e6,
+                g as f64 / 1e6
+            ));
+            let mut d = design.clone();
+            d.constraints.courtyard_gap = g;
+            relaxed = d;
+            &relaxed
+        }
+        None => design,
+    };
     let mut world = World::new(design);
-    let mut diagnostics = Vec::new();
+    let mut diagnostics: Vec<String> = gap_note.into_iter().collect();
     for (why, text) in [
         (Fixed::Locked, "locked"),
         (Fixed::NoNets, "without any net (holes, fiducials)"),
@@ -118,18 +141,28 @@ pub fn optimize(
                 (original.clone(), 0)
             }
             Ok((layout, relocated)) => {
-                let crowded: Vec<&str> = world
-                    .parts
-                    .iter()
-                    .zip(&design.footprints)
-                    .filter(|(p, _)| p.fixed == Some(Fixed::Crowded))
-                    .map(|(_, f)| f.reference.as_str())
+                let crowded: Vec<usize> = (0..world.parts.len())
+                    .filter(|&i| world.parts[i].fixed == Some(Fixed::Crowded))
                     .collect();
                 if !crowded.is_empty() {
                     diagnostics.push(format!(
                         "kept in place although it conflicts, no legal spot found: {}",
-                        crowded.join(", ")
+                        crowded
+                            .iter()
+                            .map(|&i| design.footprints[i].reference.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     ));
+                    for &i in crowded.iter().take(10) {
+                        let shape = world.shape(i, world.initial_state(i));
+                        let why = world
+                            .rejection(i, &shape)
+                            .unwrap_or("it overlaps another footprint");
+                        diagnostics.push(format!(
+                            "  {}: where it is now, {why}",
+                            design.footprints[i].reference
+                        ));
+                    }
                 }
                 if !relocated.is_empty() {
                     diagnostics.push(format!(
@@ -229,6 +262,20 @@ pub fn optimize(
         fraction: Some(1.0),
         message: "finished".into(),
     });
+    let (routes, unrouted, dropped, why) =
+        drop_rule_breaking_routes(design, &placements, &removed_copper, routes, unrouted);
+    if !dropped.is_empty() {
+        diagnostics.push(format!(
+            "removed the routes of {} net(s) that would have broken a design rule: {}",
+            dropped.len(),
+            dropped.join(", ")
+        ));
+        diagnostics.extend(
+            why.into_iter()
+                .take(12)
+                .map(|w| format!("  rule broken: {w}")),
+        );
+    }
     let solution = Solution {
         status: if unrouted.is_empty() {
             Status::Complete
@@ -244,6 +291,147 @@ pub fn optimize(
         seed: config.seed,
     };
     Ok(finalize(design, solution))
+}
+
+/// How many parts cannot be legally placed with `gap` (all of them when legalizing fails outright).
+fn unplaced_with_gap(design: &Design, gap: pcb_geom::Nm) -> usize {
+    let mut d = design.clone();
+    d.constraints.courtyard_gap = gap;
+    let mut world = World::new(&d);
+    match legalize_or_keep(&mut world) {
+        Err(_) => usize::MAX,
+        Ok(_) => world
+            .parts
+            .iter()
+            .filter(|p| p.fixed == Some(Fixed::Crowded))
+            .count(),
+    }
+}
+
+/// The wanted courtyard gap, halved until no more parts are left without a spot than with no gap
+/// at all. `None` when the wanted gap already works (or none was asked for).
+fn usable_gap(design: &Design) -> Option<pcb_geom::Nm> {
+    let wanted = design.constraints.courtyard_gap;
+    if wanted <= 0 {
+        return None;
+    }
+    let floor = unplaced_with_gap(design, 0);
+    let mut gap = wanted;
+    while gap > 0 && unplaced_with_gap(design, gap) > floor {
+        gap = if gap < 100_000 { 0 } else { gap / 2 };
+    }
+    Some(gap)
+}
+
+/// Safety net: the router should never hand over copper that breaks a rule, but if the independent
+/// check finds some, the nets involved are declared unrouted instead of invalidating the whole
+/// result. Returns the routes kept, the unrouted list and the nets dropped.
+fn drop_rule_breaking_routes(
+    design: &Design,
+    placements: &[pcb_model::Placement],
+    removed_copper: &[String],
+    mut routes: Vec<pcb_model::Route>,
+    mut unrouted: Vec<Unrouted>,
+) -> (
+    Vec<pcb_model::Route>,
+    Vec<Unrouted>,
+    Vec<String>,
+    Vec<String>,
+) {
+    use pcb_model::{ViolationCode, routing::routing_violations};
+    let mut dropped: Vec<String> = Vec::new();
+    let mut why: Vec<String> = Vec::new();
+    for _ in 0..10 {
+        let probe = Solution {
+            status: Status::Incomplete,
+            placements: placements.to_vec(),
+            routes: routes.clone(),
+            unrouted: unrouted.clone(),
+            removed_copper: removed_copper.to_vec(),
+            diagnostics: Vec::new(),
+            engine_version: ENGINE_VERSION.into(),
+            seed: 0,
+        };
+        let found = routing_violations(design, &probe);
+        // A track narrower than its net's rules (normally a short stub into a pad) is widened; if
+        // that breaks a clearance, the next round drops the net.
+        let narrow: Vec<(String, pcb_geom::Nm, pcb_geom::Nm)> = found
+            .iter()
+            .filter(|v| v.code == ViolationCode::TrackTooNarrow)
+            .filter_map(|v| {
+                let rest = v.message.strip_prefix("net '")?;
+                let net = rest[..rest.find('\'')?].to_string();
+                let at = rest[rest.find("near (")? + 6..].split(')').next()?;
+                let (x, y) = at.split_once(", ")?;
+                Some((net, x.parse().ok()?, y.parse().ok()?))
+            })
+            .collect();
+        if !narrow.is_empty() {
+            for (net, x, y) in &narrow {
+                let Some(n) = design.nets.iter().find(|n| &n.id == net) else {
+                    continue;
+                };
+                let width = design.net_width(n);
+                for t in routes
+                    .iter_mut()
+                    .filter(|r| &r.net == net)
+                    .flat_map(|r| &mut r.tracks)
+                {
+                    if t.start.x == *x && t.start.y == *y && t.width < width {
+                        t.width = width;
+                    }
+                }
+            }
+            continue;
+        }
+        let mut bad: Vec<String> = found
+            .iter()
+            .filter(|v| {
+                matches!(
+                    v.code,
+                    ViolationCode::Clearance
+                        | ViolationCode::EdgeClearance
+                        | ViolationCode::InKeepout
+                )
+            })
+            .filter_map(|v| {
+                let rest = v.message.strip_prefix("net '")?;
+                Some(rest[..rest.find('\'')?].to_string())
+            })
+            .collect();
+        bad.sort();
+        bad.dedup();
+        if bad.is_empty() {
+            break;
+        }
+        why.extend(
+            found
+                .iter()
+                .filter(|v| {
+                    matches!(
+                        v.code,
+                        ViolationCode::Clearance
+                            | ViolationCode::EdgeClearance
+                            | ViolationCode::InKeepout
+                    )
+                })
+                .map(|v| format!("{:?}: {}", v.code, v.message)),
+        );
+        routes.retain(|r| !bad.contains(&r.net));
+        for net in bad {
+            let reason =
+                "its tracks would have broken a clearance rule; route it by hand".to_string();
+            match unrouted.iter_mut().find(|u| u.net == net) {
+                Some(u) => u.reason = format!("{}; {reason}", u.reason),
+                None => unrouted.push(Unrouted {
+                    net: net.clone(),
+                    reason,
+                }),
+            }
+            dropped.push(net);
+        }
+    }
+    (routes, unrouted, dropped, why)
 }
 
 #[cfg(test)]

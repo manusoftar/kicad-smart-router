@@ -65,7 +65,7 @@ pub fn legalize_or_keep(world: &mut World) -> Result<(Layout, Vec<usize>), Unpla
 /// to what they connect to. Fails with the first part that fits nowhere.
 fn legalize(world: &World) -> Result<(Layout, Vec<usize>), Unplaceable> {
     let n = world.parts.len();
-    let clearance = world.design.constraints.min_clearance;
+    let clearance = world.clearance;
     let mut state: Vec<State> = (0..n).map(|i| world.initial_state(i)).collect();
     let mut occupancy = Occupancy::new(world);
     let mut placed = vec![false; n];
@@ -90,7 +90,7 @@ fn legalize(world: &World) -> Result<(Layout, Vec<usize>), Unplaceable> {
     let mut pending = Vec::new();
     for i in order {
         let shape = world.shape(i, state[i]);
-        if world.legal_alone(i, &shape) && !occupancy.conflicts(&shape, i, clearance) {
+        if world.legal_alone(i, &shape) && !occupancy.conflicts(&shape, i, clearance, world.gap) {
             occupancy.insert(i, shape);
             placed[i] = true;
         } else {
@@ -145,7 +145,7 @@ fn target_of(world: &World, state: &[State], placed: &[bool], i: usize) -> Point
 /// Search square rings of increasing radius around `target`. Within the first ring that has any
 /// legal spot, pick the one (over all orientations) with the shortest wirelength.
 fn nearest_legal(world: &World, occ: &Occupancy, i: usize, target: Point) -> Option<State> {
-    let clearance = world.design.constraints.min_clearance;
+    let clearance = world.clearance;
     let b = world.board;
     let step = (b.width().max(b.height()) / 400).max(5 * GRID) / GRID * GRID;
     let centre = snap_point(target);
@@ -165,7 +165,7 @@ fn nearest_legal(world: &World, occ: &Occupancy, i: usize, target: Point) -> Opt
                     variant: v,
                 };
                 let shape = world.shape(i, s);
-                if !world.legal_alone(i, &shape) || occ.conflicts(&shape, i, clearance) {
+                if !world.legal_alone(i, &shape) || occ.conflicts(&shape, i, clearance, world.gap) {
                     continue;
                 }
                 let pins = &variant.pins;
@@ -365,7 +365,7 @@ impl Annealer<'_, '_> {
     /// Apply `m` if it is legal and `accept(delta)` agrees. Returns the delta when applied.
     fn attempt(&mut self, m: &Move, accept: impl FnOnce(&mut Rng, Nm) -> bool) -> Option<Nm> {
         let world = self.world;
-        let clearance = world.design.constraints.min_clearance;
+        let clearance = world.clearance;
         let changes = &m.changes[..m.len];
         let shapes: Vec<_> = changes.iter().map(|&(i, s)| world.shape(i, s)).collect();
         for (&(i, _), shape) in changes.iter().zip(&shapes) {
@@ -409,7 +409,11 @@ impl Annealer<'_, '_> {
             }
             let mut inserted = 0;
             for (&(i, _), shape) in changes.iter().zip(shapes) {
-                if self.layout.occupancy.conflicts(&shape, i, clearance) {
+                if self
+                    .layout
+                    .occupancy
+                    .conflicts(&shape, i, clearance, world.gap)
+                {
                     ok = false;
                     break;
                 }

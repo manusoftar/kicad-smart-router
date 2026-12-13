@@ -193,9 +193,10 @@ impl PlacedShape {
 
 /// Two footprints conflict when their courtyards touch on the same side, when on opposite sides a
 /// hole of one falls inside the other's courtyard (KiCad's `pth_inside_courtyard`), or when any
-/// two of their pads on a shared copper layer are closer than `clearance`.
-pub fn shapes_conflict(a: &PlacedShape, b: &PlacedShape, clearance: Nm) -> bool {
-    if !a.bounds.inflate(clearance).intersects(&b.bounds) {
+/// two of their pads on a shared copper layer are closer than `clearance`. Same-side courtyards
+/// must also be at least `gap` apart.
+pub fn shapes_conflict(a: &PlacedShape, b: &PlacedShape, clearance: Nm, gap: Nm) -> bool {
+    if !a.bounds.inflate(clearance.max(gap)).intersects(&b.bounds) {
         return false;
     }
     // A zero-area courtyard (a logo with no pads) occupies no space.
@@ -206,7 +207,7 @@ pub fn shapes_conflict(a: &PlacedShape, b: &PlacedShape, clearance: Nm) -> bool 
                 .any(|h| polygons_intersect(&h.to_polygon(), courtyard))
         };
         let clash = if a.side == b.side {
-            polygons_intersect(&a.courtyard, &b.courtyard)
+            polygons_closer_than(&a.courtyard, &b.courtyard, gap)
         } else {
             hole_inside(&a.holes, &b.courtyard) || hole_inside(&b.holes, &a.courtyard)
         };
@@ -315,6 +316,7 @@ pub fn placement_violations(d: &Design, s: &Solution) -> Vec<Violation> {
     let removed: HashSet<&str> = s.removed_copper.iter().map(String::as_str).collect();
     let copper = copper_obstacles(d);
     let c = &d.constraints;
+    let clearance = d.max_clearance();
     let mut v = |code, message: String| out.push(Violation { code, message });
 
     for (i, f) in d.footprints.iter().enumerate() {
@@ -333,7 +335,7 @@ pub fn placement_violations(d: &Design, s: &Solution) -> Vec<Violation> {
             if j == i || (moved[j] && j < i) {
                 continue;
             }
-            if shapes_conflict(&shapes[i], &shapes[j], c.min_clearance) {
+            if shapes_conflict(&shapes[i], &shapes[j], clearance, c.courtyard_gap) {
                 v(
                     ViolationCode::CourtyardOverlap,
                     format!("{r}: overlaps {}", other.reference),
@@ -386,7 +388,7 @@ pub fn placement_violations(d: &Design, s: &Solution) -> Vec<Violation> {
                         ),
                     );
                 }
-                if kept && pad_hits_copper(pad, &pr, item, c.min_clearance) {
+                if kept && pad_hits_copper(pad, &pr, item, clearance) {
                     v(
                         ViolationCode::CopperConflict,
                         format!("{r}/{}: pad too close to existing copper", pad.id),

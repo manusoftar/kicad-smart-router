@@ -38,8 +38,8 @@ even on their placement. So both stages are limited on dense boards.
 - A* did not apply congestion to its starting nodes: one `invalid` result (caught by the verifier).
 
 ## Limits
-- One track width, clearance (the widest of any netclass), and via size for all nets. Per-netclass
-  widths are ignored: power nets get the default width.
+- (Fixed later) Each net now uses the track width, clearance and via size of its KiCad netclass.
+  A track too wide for the pads it must reach is not necked down: the net is reported unrouted.
 - Single-sided routing is weak: some solvable cases are not found.
 - Copper pours are not used as connections; GND is routed with tracks. Refill zones after applying.
 - Copper or mask drawings inside movable footprints are not modelled.

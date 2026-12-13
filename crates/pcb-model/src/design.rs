@@ -88,6 +88,10 @@ pub struct Constraints {
     pub via_drill: Nm,
     pub min_annular_ring: Nm,
     pub edge_clearance: Nm,
+    /// Least distance kept between the courtyards of two footprints (and between a courtyard and
+    /// the board edge, half of it): room for silkscreen text and for hands. 0 = they may touch.
+    #[serde(default)]
+    pub courtyard_gap: Nm,
     /// Ignored (and rejected if true) in single-sided mode.
     pub allow_vias: bool,
     /// Wire jumpers: never allowed in single-sided mode.
@@ -149,6 +153,50 @@ pub struct Net {
     pub name: String,
     #[serde(default)]
     pub netclass: Option<String>,
+    /// This net's own rules (its netclass in KiCad); `None` = the board-wide value.
+    #[serde(default)]
+    pub track_width: Option<Nm>,
+    #[serde(default)]
+    pub clearance: Option<Nm>,
+    #[serde(default)]
+    pub via_diameter: Option<Nm>,
+    #[serde(default)]
+    pub via_drill: Option<Nm>,
+}
+
+impl Design {
+    /// Width to route `net` with.
+    pub fn net_width(&self, net: &Net) -> Nm {
+        let c = &self.constraints;
+        net.track_width
+            .or(c.track_width)
+            .unwrap_or(0)
+            .max(c.min_track_width)
+    }
+
+    /// Clearance `net` demands; between two nets the larger demand applies.
+    pub fn net_clearance(&self, net: &Net) -> Nm {
+        net.clearance
+            .unwrap_or(0)
+            .max(self.constraints.min_clearance)
+    }
+
+    /// The largest clearance any net demands: what placement keeps between footprints.
+    pub fn max_clearance(&self) -> Nm {
+        self.nets
+            .iter()
+            .map(|n| self.net_clearance(n))
+            .fold(self.constraints.min_clearance, Nm::max)
+    }
+
+    /// `(diameter, drill)` of the vias of `net`.
+    pub fn net_via(&self, net: &Net) -> (Nm, Nm) {
+        let c = &self.constraints;
+        (
+            net.via_diameter.unwrap_or(c.via_diameter),
+            net.via_drill.unwrap_or(c.via_drill),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

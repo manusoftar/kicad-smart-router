@@ -41,6 +41,10 @@ fn chain(n: usize, at: impl Fn(usize) -> Point) -> Design {
             id: format!("n{i}"),
             name: format!("N{i}"),
             netclass: None,
+            track_width: None,
+            clearance: None,
+            via_diameter: None,
+            via_drill: None,
         })
         .collect();
     d.footprints = (0..n)
@@ -365,6 +369,120 @@ mod routing {
         assert_eq!(s, run(&d, &c), "routing is deterministic");
     }
 
+    /// KiCad drags a track with its footprint only if the track ends on the pad's anchor.
+    #[test]
+    fn every_routed_pad_has_a_track_ending_on_its_anchor() {
+        let d = chain(12, scattered);
+        let c = Config {
+            placement: false,
+            ..full(0)
+        };
+        let s = run(&d, &c);
+        assert_honest_and_mostly_routed(&d, &s);
+        let open: Vec<&str> = s.unrouted.iter().map(|u| u.net.as_str()).collect();
+        for f in &d.footprints {
+            let pose = pcb_model::geometry::Pose::of_footprint(f);
+            for pad in &f.pads {
+                let Some(net) = pad.net.as_deref() else {
+                    continue;
+                };
+                if open.contains(&net) {
+                    continue;
+                }
+                let anchor = pose.to_board(pad.offset);
+                let on = s.routes.iter().filter(|r| r.net == net).any(|r| {
+                    r.tracks
+                        .iter()
+                        .any(|t| t.start == anchor || t.end == anchor)
+                        || r.vias.iter().any(|v| v.position == anchor)
+                });
+                assert!(
+                    on,
+                    "{}: nothing ends on the anchor of a pad of {net}",
+                    f.reference
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_impossible_gap_between_components_is_relaxed_not_fatal() {
+        let mut d = chain(12, scattered);
+        d.constraints.courtyard_gap = 60_000_000;
+        let s = run(&d, &full(0));
+        assert_ne!(s.status, Status::Invalid, "{:?}", s.diagnostics);
+        assert!(
+            s.diagnostics
+                .iter()
+                .any(|x| x.contains("gap between components")),
+            "{:?}",
+            s.diagnostics
+        );
+    }
+
+    #[test]
+    fn routes_that_break_a_rule_are_dropped_and_declared() {
+        let d = chain(12, scattered);
+        let c = Config {
+            placement: false,
+            ..full(0)
+        };
+        let s = run(&d, &c);
+        assert!(s.routes.len() >= 2);
+        // A second net laid exactly over the first one's copper.
+        let mut routes = s.routes.clone();
+        let (a, b) = (routes[0].clone(), routes[1].net.clone());
+        routes[1].tracks = a
+            .tracks
+            .iter()
+            .map(|t| pcb_model::Track {
+                net: b.clone(),
+                ..t.clone()
+            })
+            .collect();
+        let (kept, unrouted, dropped, why) =
+            crate::drop_rule_breaking_routes(&d, &s.placements, &[], routes, s.unrouted.clone());
+        assert!(!dropped.is_empty() && !why.is_empty());
+        assert!(kept.len() < s.routes.len() || unrouted.len() > s.unrouted.len());
+        for net in &dropped {
+            assert!(unrouted.iter().any(|u| &u.net == net));
+        }
+    }
+
+    #[test]
+    fn a_too_narrow_track_is_widened_instead_of_invalidating_the_result() {
+        let mut d = chain(12, scattered);
+        d.constraints.track_width = Some(400_000);
+        let c = Config {
+            placement: false,
+            ..full(0)
+        };
+        let s = run(&d, &c);
+        let mut routes = s.routes.clone();
+        let len = |t: &pcb_model::Track| {
+            ((t.end.x - t.start.x) as f64).hypot((t.end.y - t.start.y) as f64)
+        };
+        let longest = routes[0]
+            .tracks
+            .iter_mut()
+            .max_by(|a, b| len(a).total_cmp(&len(b)))
+            .unwrap();
+        longest.width = d.constraints.min_track_width;
+        assert!(longest.width < 400_000);
+        let at = longest.start;
+        let net = routes[0].net.clone();
+        let (kept, _, dropped, _) =
+            crate::drop_rule_breaking_routes(&d, &s.placements, &[], routes, s.unrouted.clone());
+        assert!(dropped.is_empty(), "{dropped:?}");
+        let fixed = kept
+            .iter()
+            .filter(|r| r.net == net)
+            .flat_map(|r| &r.tracks)
+            .find(|t| t.start == at)
+            .unwrap();
+        assert_eq!(fixed.width, 400_000);
+    }
+
     /// Two nets that must cross: A runs left-right, B top-bottom, across the whole board.
     fn crossing(two_sided: bool) -> Design {
         let mut d = chain(4, |i| [pt(6, 30), pt(54, 30), pt(30, 6), pt(30, 54)][i]);
@@ -373,6 +491,10 @@ mod routing {
                 id: id.into(),
                 name: id.into(),
                 netclass: None,
+                track_width: None,
+                clearance: None,
+                via_diameter: None,
+                via_drill: None,
             })
             .to_vec();
         for (i, f) in d.footprints.iter_mut().enumerate() {
@@ -439,6 +561,10 @@ mod routing {
                     id: format!("x{n}"),
                     name: format!("x{n}"),
                     netclass: None,
+                    track_width: None,
+                    clearance: None,
+                    via_diameter: None,
+                    via_drill: None,
                 })
                 .collect();
             for f in &mut d.footprints {
@@ -519,6 +645,62 @@ mod routing {
                 open_connections(&alone)
             );
         }
+    }
+
+    #[test]
+    fn pads_outside_the_board_are_named_and_counted_sensibly() {
+        let mut d = chain(4, |i| pt(-40, 5 + 8 * i as i64));
+        for f in &mut d.footprints {
+            f.locked = true;
+        }
+        let s = run(&d, &full(0));
+        assert_eq!(s.unrouted.len(), 3);
+        for u in &s.unrouted {
+            assert!(u.reason.starts_with("1 of 1 connections"), "{}", u.reason);
+            assert!(u.reason.contains("outside the board"), "{}", u.reason);
+        }
+    }
+
+    #[test]
+    fn every_net_is_routed_with_its_own_width_and_clearance() {
+        let mut d = chain(12, scattered);
+        // Power nets: wide tracks and more room. The rest keeps the board defaults.
+        for n in d.nets.iter_mut().step_by(3) {
+            n.track_width = Some(1_500_000);
+            n.clearance = Some(600_000);
+        }
+        for seed in 0..3 {
+            let s = run(&d, &full(seed));
+            // The verifier checks widths and the larger clearance of every pair.
+            assert_complete(&d, &s);
+            for r in &s.routes {
+                let net = d.nets.iter().find(|n| n.id == r.net).unwrap();
+                // Stubs into a pad may be narrower; every other track has the net's width.
+                let w = d.net_width(net);
+                assert!(r.tracks.iter().all(|t| t.width <= w), "{}", r.net);
+                assert!(r.tracks.iter().any(|t| t.width == w), "{}", r.net);
+            }
+        }
+    }
+
+    #[test]
+    fn a_track_too_wide_for_its_pads_is_reported_with_its_width() {
+        let mut d = chain(3, |i| pt(10 + 15 * i as i64, 30));
+        d.nets[0].track_width = Some(4_000_000);
+        let s = run(
+            &d,
+            &Config {
+                placement: false,
+                ..full(0)
+            },
+        );
+        assert_all_legal(&d, &s);
+        assert_eq!(s.unrouted.len(), 1);
+        assert!(
+            s.unrouted[0].reason.contains("4.000 mm"),
+            "{}",
+            s.unrouted[0].reason
+        );
     }
 
     #[test]

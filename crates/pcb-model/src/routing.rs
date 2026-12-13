@@ -1,7 +1,7 @@
 //! Independent check of routed copper, from geometry alone: it knows nothing about the router's
 //! grid. Clearances, edge distance, track keep-outs, minimum width and per-net connectivity.
 
-use crate::design::{BoardMode, Design};
+use crate::design::{BoardMode, Design, Net};
 use crate::geometry::{PlacedShape, Pose};
 use crate::solution::{Solution, Status, Violation, ViolationCode};
 use pcb_geom::{
@@ -136,12 +136,36 @@ pub fn routing_violations(d: &Design, s: &Solution) -> Vec<Violation> {
         ));
     }
     let mut v = |code, message: String| out.push(Violation { code, message });
+    let by_id: HashMap<&str, &Net> = d.nets.iter().map(|n| (n.id.as_str(), n)).collect();
+    let demanded = |net: Option<&str>| {
+        net.and_then(|n| by_id.get(n))
+            .map_or(c.min_clearance, |n| d.net_clearance(n))
+    };
     for r in &s.routes {
+        let rules = by_id.get(r.net.as_str());
+        let width = rules.map_or(c.min_track_width, |n| d.net_width(n));
+        let via_size = rules.map_or((c.via_diameter, c.via_drill), |n| d.net_via(n));
         for t in &r.tracks {
-            if t.width < c.min_track_width {
+            // A stub inside a pad of its own net may be narrower (a neck-down at the pad).
+            let in_pad = t.width >= c.min_track_width
+                && items[..pads].iter().any(|p| {
+                    p.net == Some(r.net.as_str())
+                        && p.polygon.as_ref().is_some_and(|o| {
+                            segment_polygon_distance(t.start, t.start, o) <= TOLERANCE
+                                && segment_polygon_distance(t.end, t.end, o) <= TOLERANCE
+                        })
+                });
+            if t.width < width && !in_pad {
                 v(
                     ViolationCode::TrackTooNarrow,
-                    format!("net '{}': track narrower than the minimum", r.net),
+                    format!(
+                        "net '{}': track {:.3} mm wide near ({}, {}) but its rules ask {:.3} mm",
+                        r.net,
+                        t.width as f64 / 1e6,
+                        t.start.x,
+                        t.start.y,
+                        width as f64 / 1e6
+                    ),
                 );
             }
             items.push(segment(
@@ -154,7 +178,7 @@ pub fn routing_violations(d: &Design, s: &Solution) -> Vec<Violation> {
             ));
         }
         for via in &r.vias {
-            if via.diameter < c.via_diameter || via.drill < c.via_drill {
+            if via.diameter < via_size.0 || via.drill < via_size.1 {
                 v(
                     ViolationCode::TrackTooNarrow,
                     format!("net '{}': via smaller than required", r.net),
@@ -172,7 +196,7 @@ pub fn routing_violations(d: &Design, s: &Solution) -> Vec<Violation> {
     }
 
     let outline = &d.board.outline;
-    let clearance = c.min_clearance as f64 - TOLERANCE;
+    let widest = d.max_clearance();
     for (i, a) in items.iter().enumerate() {
         if !a.new {
             continue;
@@ -200,12 +224,13 @@ pub fn routing_violations(d: &Design, s: &Solution) -> Vec<Violation> {
                 );
             }
         }
-        let area = a.bounds.inflate(c.min_clearance);
+        let area = a.bounds.inflate(widest);
         for (j, b) in items.iter().enumerate() {
             // Each new-new pair once.
             if j == i || (b.new && j < i) || b.net == Some(net) {
                 continue;
             }
+            let clearance = demanded(a.net).max(demanded(b.net)) as f64 - TOLERANCE;
             if area.intersects(&b.bounds) && a.shares_layer(b) && a.distance(b) < clearance {
                 v(
                     ViolationCode::Clearance,

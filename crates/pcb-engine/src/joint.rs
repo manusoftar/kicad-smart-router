@@ -185,8 +185,16 @@ impl Context<'_, '_> {
 
 /// Extra space to ask for around parts, bigger for parts with more connections.
 fn halo(world: &World, design: &Design, level: i64) -> Vec<Nm> {
-    let c = &design.constraints;
-    let unit = c.track_width.unwrap_or(0).max(c.min_track_width) + c.min_clearance;
+    let default = design
+        .constraints
+        .track_width
+        .unwrap_or(0)
+        .max(design.constraints.min_track_width);
+    let widths: std::collections::HashMap<&str, Nm> = design
+        .nets
+        .iter()
+        .map(|n| (n.id.as_str(), design.net_width(n)))
+        .collect();
     design
         .footprints
         .iter()
@@ -196,6 +204,13 @@ fn halo(world: &World, design: &Design, level: i64) -> Vec<Nm> {
                 return 0;
             }
             let pins = f.pads.iter().filter(|p| p.net.is_some()).count();
+            // Wide nets need wide channels.
+            let widest = f
+                .pads
+                .iter()
+                .filter_map(|p| widths.get(p.net.as_deref()?).copied())
+                .fold(default, Nm::max);
+            let unit = widest + world.clearance;
             let size = (pins as f64).sqrt() / 2.0;
             (level as f64 * unit as f64 * size) as Nm
         })

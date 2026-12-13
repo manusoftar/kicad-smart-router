@@ -167,6 +167,22 @@ fn routed_copper_is_judged_from_geometry() {
 }
 
 #[test]
+fn per_net_rules_are_checked() {
+    let mut d = single_sided_design();
+    let codes = |d: &Design, s: &Solution| -> Vec<ViolationCode> {
+        verify_solution(d, s).iter().map(|v| v.code).collect()
+    };
+    let s = routed_solution(&d);
+    d.nets[0].track_width = Some(1_000_000);
+    assert!(codes(&d, &s).contains(&ViolationCode::TrackTooNarrow));
+    // The two routes run 9 mm apart; a net demanding 10 mm of room is now too close.
+    d.nets[0].track_width = None;
+    assert_eq!(codes(&d, &s), vec![]);
+    d.nets[1].clearance = Some(10_000_000);
+    assert!(codes(&d, &s).contains(&ViolationCode::Clearance));
+}
+
+#[test]
 fn complete_with_unrouted_nets_is_downgraded() {
     let d = single_sided_design();
     let mut s = empty_solution(&d, Status::Complete);
@@ -412,17 +428,29 @@ mod placement {
         assert!(!shapes_conflict(
             &shape(Side::Front, 10, false),
             &smd_back,
+            0,
             0
         ));
         // A through-hole part whose holes land in the other courtyard: conflict.
-        assert!(shapes_conflict(&shape(Side::Front, 10, true), &smd_back, 0));
+        assert!(shapes_conflict(
+            &shape(Side::Front, 10, true),
+            &smd_back,
+            0,
+            0
+        ));
         // Courtyards overlap (2 mm) but every hole is outside the other courtyard: fine.
         assert!(!shapes_conflict(
             &shape(Side::Front, 14, false),
             &smd_back,
+            0,
             0
         ));
-        assert!(shapes_conflict(&shape(Side::Back, 14, false), &smd_back, 0));
+        assert!(shapes_conflict(
+            &shape(Side::Back, 14, false),
+            &smd_back,
+            0,
+            0
+        ));
     }
 
     #[test]

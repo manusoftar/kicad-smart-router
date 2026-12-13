@@ -52,6 +52,14 @@ pub fn validate_design(d: &Design) -> Result<(), Vec<DesignError>> {
         }
     }
 
+    for n in &d.nets {
+        if n.track_width.is_some_and(|v| v <= 0) || n.clearance.is_some_and(|v| v < 0) {
+            errs.push(DesignError::NonPositiveConstraint(
+                "net track_width / clearance",
+            ));
+        }
+    }
+
     let layers: HashSet<u16> = d.board.layers.iter().map(|l| l.id).collect();
     check_unique(
         &mut errs,

@@ -85,6 +85,7 @@ class Constraints:
     allow_vias: bool = False
     allow_jumpers: bool = False
     track_width: Optional[int] = None  # width to route with; None = min_track_width
+    courtyard_gap: int = 0  # least distance between component courtyards
 
 
 @dataclass
@@ -125,6 +126,11 @@ class Net:
     id: str
     name: str
     netclass: Optional[str] = None
+    # This net's own rules (its KiCad netclass); None = the board-wide value.
+    track_width: Optional[int] = None
+    clearance: Optional[int] = None
+    via_diameter: Optional[int] = None
+    via_drill: Optional[int] = None
 
 
 @dataclass

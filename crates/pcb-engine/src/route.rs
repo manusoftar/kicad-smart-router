@@ -136,6 +136,26 @@ fn claim(owner: &mut u32, net: u32) {
     }
 }
 
+/// The dimensions a net is routed with. Nets that share them share the static map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Kind {
+    width: Nm,
+    clearance: Nm,
+    via_diameter: Nm,
+    via_drill: Nm,
+}
+
+impl Kind {
+    /// Via size as an obstacle: zero where no via may be placed.
+    fn via(&self, vias_possible: bool) -> Nm {
+        if vias_possible && self.via_drill > 0 {
+            self.via_diameter
+        } else {
+            0
+        }
+    }
+}
+
 /// A set of pads (and locked copper) of one net that is already connected.
 struct Terminal {
     nodes: Vec<u32>,
@@ -144,6 +164,8 @@ struct Terminal {
 struct NetJob {
     /// Index into `design.nets`.
     net: usize,
+    /// Index into `Router::fixed` and friends.
+    kind: usize,
     terminals: Vec<Terminal>,
     /// Terminal indices that the static geometry allows to connect, set by [`Router::partition`].
     groups: Vec<Vec<usize>>,
@@ -158,8 +180,10 @@ struct Routed {
     paths: Vec<Vec<u32>>,
     /// Terminals left unconnected.
     missing: usize,
-    claim_track: Vec<u32>,
-    claim_via: Vec<u32>,
+    kind: usize,
+    /// Per kind of the *other* net: where it may not put a track, or a via.
+    claim_track: Vec<Vec<u32>>,
+    claim_via: Vec<Vec<u32>>,
 }
 
 struct Disks {
@@ -205,13 +229,15 @@ struct Scratch {
 
 struct Router {
     grid: Grid,
-    fixed: Static,
-    disks: Disks,
+    /// All of these are indexed by kind.
+    fixed: Vec<Static>,
+    /// `disks[a][b]`: what a net of kind `a` takes away from a net of kind `b`.
+    disks: Vec<Vec<Disks>>,
     via_cost: f32,
-    vias_allowed: bool,
+    vias_allowed: Vec<bool>,
     /// Nets whose copper forbids a track (per node) or a via (per cell) here.
-    use_track: Vec<u16>,
-    use_via: Vec<u16>,
+    use_track: Vec<Vec<u16>>,
+    use_via: Vec<Vec<u16>>,
     history: Vec<f32>,
     scratch: Scratch,
 }
@@ -222,6 +248,7 @@ impl Router {
     fn search(
         &mut self,
         net: u32,
+        kind: usize,
         sources: &[u32],
         pending: &[(usize, &Terminal)],
         present: Option<f32>,
@@ -247,7 +274,7 @@ impl Router {
         };
         for &n in sources {
             // Starting here puts copper here, so congestion counts as much as anywhere else.
-            let uses = self.use_track[n as usize];
+            let uses = self.use_track[kind][n as usize];
             let start = match present {
                 _ if uses == 0 => 0.0,
                 Some(p) => ORTHO * (p * f32::from(uses) + self.history[n as usize]),
@@ -310,12 +337,13 @@ impl Router {
                     continue;
                 }
                 let to = g.node(layer, tx, ty);
-                let owner = self.fixed.track[to as usize];
+                let owner = self.fixed[kind].track[to as usize];
                 if owner != FREE && owner != net {
                     continue;
                 }
                 let base = if dx != 0 && dy != 0 { DIAG } else { ORTHO };
-                let Some(factor) = penalty(self.use_track[to as usize], self.history[to as usize])
+                let Some(factor) =
+                    penalty(self.use_track[kind][to as usize], self.history[to as usize])
                 else {
                     continue;
                 };
@@ -326,16 +354,16 @@ impl Router {
                 relax(s, to, tx, ty, base * factor + bend);
             }
             let cell = g.cell_of(node);
-            if self.vias_allowed && !self.fixed.no_via[cell] {
+            if self.vias_allowed[kind] && !self.fixed[kind].no_via[cell] {
                 // A through via occupies every layer.
                 let mut factor = 0.0;
                 let mut ok = true;
                 for l in 0..g.layers {
                     let n = g.node(l, x, y) as usize;
-                    let owner = self.fixed.track[n];
+                    let owner = self.fixed[kind].track[n];
                     ok &= owner == FREE || owner == net;
                 }
-                match penalty(self.use_via[cell], 0.0) {
+                match penalty(self.use_via[kind][cell], 0.0) {
                     Some(f) => factor += f,
                     None => ok = false,
                 }
@@ -365,7 +393,7 @@ impl Router {
             .map(|&k| (k, &job.terminals[k]))
             .collect();
         while !pending.is_empty() {
-            let Some((path, reached)) = self.search(net, &tree, &pending, present) else {
+            let Some((path, reached)) = self.search(net, job.kind, &tree, &pending, present) else {
                 break;
             };
             tree.extend_from_slice(&path);
@@ -392,7 +420,10 @@ impl Router {
     /// Connect the terminals of one net. Each group gets its own tree, and a part that other
     /// nets' copper walls off gets one too, so one stuck pad does not cost the whole net.
     fn route_net(&mut self, net: u32, job: &NetJob, present: Option<f32>) -> Routed {
-        let mut out = Routed::default();
+        let mut out = Routed {
+            kind: job.kind,
+            ..Routed::default()
+        };
         let mut trees = 0;
         for group in &job.groups {
             let mut rest = group.clone();
@@ -408,7 +439,25 @@ impl Router {
     /// Record (or with `add = false`, erase) the space a routed net takes from other nets.
     fn occupy(&mut self, routed: &mut Routed, add: bool) {
         let g = self.grid;
-        if add {
+        if !add {
+            for (used, claimed) in self.use_track.iter_mut().zip(&routed.claim_track) {
+                for &n in claimed {
+                    used[n as usize] -= 1;
+                }
+            }
+            for (used, claimed) in self.use_via.iter_mut().zip(&routed.claim_via) {
+                for &c in claimed {
+                    used[c as usize] -= 1;
+                }
+            }
+            routed.claim_track.clear();
+            routed.claim_via.clear();
+            return;
+        }
+        if routed.paths.is_empty() {
+            return;
+        }
+        for (other, disks) in self.disks[routed.kind].iter().enumerate() {
             let (mut tracks, mut vias) = (Vec::new(), Vec::new());
             let s = &mut self.scratch;
             s.mark_stamp += 2;
@@ -441,33 +490,24 @@ impl Router {
             for path in &routed.paths {
                 for (i, &n) in path.iter().enumerate() {
                     let (l, x, y) = g.split(n);
-                    stamp_disk(&self.disks.track_track, Some(l), x, y);
-                    stamp_disk(&self.disks.track_via, None, x, y);
+                    stamp_disk(&disks.track_track, Some(l), x, y);
+                    stamp_disk(&disks.track_via, None, x, y);
                     if i > 0 && g.cell_of(path[i - 1]) == g.cell_of(n) {
                         for layer in 0..g.layers {
-                            stamp_disk(&self.disks.via_track, Some(layer), x, y);
+                            stamp_disk(&disks.via_track, Some(layer), x, y);
                         }
-                        stamp_disk(&self.disks.via_via, None, x, y);
+                        stamp_disk(&disks.via_via, None, x, y);
                     }
                 }
             }
-            routed.claim_track = tracks;
-            routed.claim_via = vias;
-            for &n in &routed.claim_track {
-                self.use_track[n as usize] += 1;
+            for &n in &tracks {
+                self.use_track[other][n as usize] += 1;
             }
-            for &c in &routed.claim_via {
-                self.use_via[c as usize] += 1;
+            for &c in &vias {
+                self.use_via[other][c as usize] += 1;
             }
-        } else {
-            for &n in &routed.claim_track {
-                self.use_track[n as usize] -= 1;
-            }
-            for &c in &routed.claim_via {
-                self.use_via[c as usize] -= 1;
-            }
-            routed.claim_track.clear();
-            routed.claim_via.clear();
+            routed.claim_track.push(tracks);
+            routed.claim_via.push(vias);
         }
     }
 
@@ -479,7 +519,9 @@ impl Router {
             for (i, &n) in path.iter().enumerate() {
                 // A count of 1 is the net's own claim.
                 let via = i > 0 && g.cell_of(path[i - 1]) == g.cell_of(n);
-                if self.use_track[n as usize] > 1 || (via && self.use_via[g.cell_of(n)] > 1) {
+                if self.use_track[routed.kind][n as usize] > 1
+                    || (via && self.use_via[routed.kind][g.cell_of(n)] > 1)
+                {
                     out.push(n);
                 }
             }
@@ -613,14 +655,48 @@ pub fn route(
 ) -> Result<RoutingResult, Aborted> {
     let c = &design.constraints;
     let layers = routable_layers(design);
-    let width = c.track_width.unwrap_or(0).max(c.min_track_width);
-    let clearance = c.min_clearance + CLEARANCE_MARGIN;
+    let vias_possible = c.allow_vias && layers.len() > 1;
     let mut diagnostics = Vec::new();
 
+    // The distinct dimensions in use, and which of them each net has.
+    let mut kinds: Vec<Kind> = Vec::new();
+    let kind_of: Vec<usize> = design
+        .nets
+        .iter()
+        .map(|n| {
+            let (via_diameter, via_drill) = design.net_via(n);
+            let kind = Kind {
+                width: design.net_width(n),
+                clearance: design.net_clearance(n),
+                via_diameter,
+                via_drill,
+            };
+            kinds.iter().position(|&k| k == kind).unwrap_or_else(|| {
+                kinds.push(kind);
+                kinds.len() - 1
+            })
+        })
+        .collect();
+    if kinds.is_empty() {
+        kinds.push(Kind {
+            width: c.track_width.unwrap_or(0).max(c.min_track_width),
+            clearance: c.min_clearance,
+            via_diameter: c.via_diameter,
+            via_drill: c.via_drill,
+        });
+    }
+
     let board = Rect::bounding(&design.board.outline).expect("validated outline");
-    let mut pitch = (((width + clearance) / 2) / 25_000 * 25_000).clamp(100_000, 500_000);
+    // Fine enough for the narrowest rules.
+    let finest = kinds
+        .iter()
+        .map(|k| k.width + k.clearance + CLEARANCE_MARGIN)
+        .min()
+        .expect("at least one kind");
+    let mut pitch = ((finest / 2) / 25_000 * 25_000).clamp(100_000, 500_000);
     let size = |p: Nm| (board.width() / p + 1, board.height() / p + 1);
-    while size(pitch).0 * size(pitch).1 * layers.len() as i64 > MAX_NODES {
+    let maps = (layers.len() * kinds.len().div_ceil(2)) as i64;
+    while size(pitch).0 * size(pitch).1 * maps > MAX_NODES {
         pitch += 50_000;
     }
     let (nx, ny) = size(pitch);
@@ -631,15 +707,22 @@ pub fn route(
         ny: ny as i32,
         layers: layers.len(),
     };
+    let rules: Vec<String> = kinds
+        .iter()
+        .map(|k| {
+            format!(
+                "track {:.3} mm / clearance {:.3} mm",
+                k.width as f64 / 1e6,
+                k.clearance as f64 / 1e6
+            )
+        })
+        .collect();
     diagnostics.push(format!(
-        "routing grid {:.3} mm, {} layer(s), track {:.3} mm, clearance {:.3} mm",
+        "routing grid {:.3} mm, {} layer(s), {}",
         pitch as f64 / 1e6,
         layers.len(),
-        width as f64 / 1e6,
-        clearance as f64 / 1e6
+        rules.join("; ")
     ));
-    let vias_allowed = c.allow_vias && layers.len() > 1 && c.via_diameter > 0 && c.via_drill > 0;
-    let via_d = if vias_allowed { c.via_diameter } else { 0 };
 
     let shapes: Vec<PlacedShape> = design
         .footprints
@@ -647,25 +730,49 @@ pub fn route(
         .zip(poses)
         .map(|(f, p)| PlacedShape::new(f, p))
         .collect();
-    let fixed = static_map(
-        design, &grid, &layers, &shapes, poses, width, via_d, clearance,
-    );
-    let jobs = net_jobs(design, &grid, &layers, &shapes, &fixed);
+    let fixed: Vec<Static> = kinds
+        .iter()
+        .map(|k| {
+            static_map(
+                design,
+                &grid,
+                &layers,
+                &shapes,
+                poses,
+                k,
+                k.via(vias_possible),
+            )
+        })
+        .collect();
+    let jobs = net_jobs(design, &grid, &layers, &shapes, &fixed, &kind_of);
 
     let n = grid.nodes();
+    let disks = kinds
+        .iter()
+        .map(|a| {
+            kinds
+                .iter()
+                .map(|b| {
+                    let clearance = a.clearance.max(b.clearance) + CLEARANCE_MARGIN;
+                    let (va, vb) = (a.via(vias_possible), b.via(vias_possible));
+                    Disks {
+                        track_track: grid.disk(grid.with_sag(clearance + (a.width + b.width) / 2)),
+                        track_via: grid.disk(grid.with_sag(clearance + (a.width + vb) / 2)),
+                        via_track: grid.disk(grid.with_sag(clearance + (va + b.width) / 2)),
+                        via_via: grid.disk((clearance + (va + vb) / 2) as f64),
+                    }
+                })
+                .collect()
+        })
+        .collect();
     let mut router = Router {
         grid,
-        disks: Disks {
-            track_track: grid.disk(grid.with_sag(width + clearance)),
-            track_via: grid.disk(grid.with_sag(clearance + (via_d + width) / 2)),
-            via_track: grid.disk(grid.with_sag(clearance + (via_d + width) / 2)),
-            via_via: grid.disk((via_d + clearance) as f64),
-        },
+        disks,
         fixed,
         via_cost: ORTHO * (VIA_LENGTH as f32 / pitch as f32),
-        vias_allowed,
-        use_track: vec![0; n],
-        use_via: vec![0; grid.cells()],
+        vias_allowed: kinds.iter().map(|k| k.via(vias_possible) > 0).collect(),
+        use_track: vec![vec![0; n]; kinds.len()],
+        use_via: vec![vec![0; grid.cells()]; kinds.len()],
         history: vec![0.0; n],
         scratch: Scratch {
             g: vec![0.0; n],
@@ -774,12 +881,13 @@ pub fn route(
     for (job, r) in jobs.iter().zip(&routed) {
         let net = &design.nets[job.net].id;
         let connections = job.terminals.len() + job.unreachable;
-        let missing = job.unreachable
-            + if r.paths.is_empty() {
-                job.terminals.len().saturating_sub(1)
-            } else {
-                r.missing
-            };
+        let open_here = if r.paths.is_empty() {
+            job.terminals.len().saturating_sub(1)
+        } else {
+            r.missing
+        };
+        // N things need N - 1 connections, however many of them are out of reach.
+        let missing = (job.unreachable + open_here).min(connections.saturating_sub(1));
         if missing > 0 {
             open += missing;
             for (f, h) in design.footprints.iter().zip(&mut heat) {
@@ -789,12 +897,20 @@ pub fn route(
                     .filter(|p| p.net.as_deref() == Some(net.as_str()))
                     .count() as f32;
             }
-            let reason = if job.unreachable > 0 {
+            let outside = pads_outside(design, &shapes, net);
+            let reason = if outside > 0 {
                 format!(
-                    "{missing} of {} connections missing; {} pad(s) cannot be reached with this \
-                     width, clearance and grid",
+                    "{missing} of {} connections missing; {outside} pad(s) are outside the board \
+                     outline",
+                    connections - 1
+                )
+            } else if job.unreachable > 0 {
+                format!(
+                    "{missing} of {} connections missing; {} pad(s) cannot be reached with a \
+                     {:.3} mm track and its clearance",
                     connections - 1,
-                    job.unreachable
+                    job.unreachable,
+                    kinds[job.kind].width as f64 / 1e6
                 )
             } else {
                 format!(
@@ -808,15 +924,9 @@ pub fn route(
             });
         }
         if !r.paths.is_empty() {
-            routes.push(to_route(
-                &grid,
-                &layers,
-                net,
-                &r.paths,
-                width,
-                c.via_diameter,
-                c.via_drill,
-            ));
+            let mut route = to_route(&grid, &layers, net, &r.paths, &kinds[job.kind]);
+            anchor_to_pads(design, poses, &shapes, &mut route, kinds[job.kind].width);
+            routes.push(route);
         }
     }
     // Plus the congestion negotiated around each footprint.
@@ -849,6 +959,21 @@ pub fn route(
     })
 }
 
+/// Pads of `net` whose centre is not on the board.
+fn pads_outside(design: &Design, shapes: &[PlacedShape], net: &str) -> usize {
+    design
+        .footprints
+        .iter()
+        .zip(shapes)
+        .flat_map(|(f, s)| f.pads.iter().zip(&s.pads))
+        .filter(|(pad, placed)| {
+            pad.net.as_deref() == Some(net)
+                && point_in_polygon(placed.rect.center(), &design.board.outline)
+                    == Containment::Outside
+        })
+        .count()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn static_map(
     design: &Design,
@@ -856,9 +981,8 @@ fn static_map(
     layers: &[u16],
     shapes: &[PlacedShape],
     poses: &[Pose],
-    width: Nm,
+    kind: &Kind,
     via_d: Nm,
-    clearance: Nm,
 ) -> Static {
     let c = &design.constraints;
     let net_index = |id: &str| {
@@ -868,9 +992,16 @@ fn static_map(
             .position(|n| n.id == id)
             .map(|i| i as u32)
     };
+    // Against another net's copper the larger of the two clearances applies.
+    let against = |net: Option<&str>| {
+        let theirs = net
+            .and_then(|id| design.nets.iter().find(|n| n.id == id))
+            .map_or(c.min_clearance, |n| design.net_clearance(n));
+        theirs.max(kind.clearance) + CLEARANCE_MARGIN
+    };
     let mut track = vec![FREE; grid.nodes()];
     let mut no_via = vec![false; grid.cells()];
-    let half = width / 2;
+    let half = kind.width / 2;
 
     // Outline: outside, or too close to its edge.
     let outline = &design.board.outline;
@@ -948,8 +1079,8 @@ fn static_map(
                 &placed.outline,
                 owner,
                 &on,
-                grid.with_sag(clearance + half),
-                (clearance + via_d / 2) as f64,
+                grid.with_sag(against(pad.net.as_deref()) + half),
+                (against(pad.net.as_deref()) + via_d / 2) as f64,
             );
             if let Some(drill) = pad.drill {
                 let centre = pose.to_board(pad.offset);
@@ -981,8 +1112,8 @@ fn static_map(
             &[t.start, t.end, t.start],
             owner,
             &[l],
-            grid.with_sag(clearance + t.width / 2 + half),
-            (clearance + t.width / 2 + via_d / 2) as f64,
+            grid.with_sag(against(Some(&t.net)) + t.width / 2 + half),
+            (against(Some(&t.net)) + t.width / 2 + via_d / 2) as f64,
         );
     }
     for v in copper.vias.iter().filter(|v| v.locked || v.id.is_none()) {
@@ -991,8 +1122,8 @@ fn static_map(
             &[v.position, v.position, v.position],
             owner,
             &all,
-            grid.with_sag(clearance + v.diameter / 2 + half),
-            (clearance + v.diameter / 2 + via_d / 2) as f64,
+            grid.with_sag(against(Some(&v.net)) + v.diameter / 2 + half),
+            (against(Some(&v.net)) + v.diameter / 2 + via_d / 2) as f64,
         );
     }
     Static { track, no_via }
@@ -1012,12 +1143,13 @@ fn net_jobs(
     grid: &Grid,
     layers: &[u16],
     shapes: &[PlacedShape],
-    fixed: &Static,
+    fixed: &[Static],
+    kind_of: &[usize],
 ) -> Vec<NetJob> {
     let mut jobs = Vec::new();
     for (ni, net) in design.nets.iter().enumerate() {
         let usable = |n: u32| {
-            let o = fixed.track[n as usize];
+            let o = fixed[kind_of[ni]].track[n as usize];
             o == FREE || o == ni as u32
         };
         // Items: pads first, then locked tracks (as thin polygons).
@@ -1106,6 +1238,7 @@ fn net_jobs(
         let r = Rect::bounding(&size_box).expect("at least two pads");
         jobs.push(NetJob {
             net: ni,
+            kind: kind_of[ni],
             groups: vec![(0..terminals.len()).collect()],
             terminals,
             unreachable,
@@ -1115,17 +1248,61 @@ fn net_jobs(
     jobs
 }
 
+/// The router ends a track on the grid node that falls inside a pad. That conducts, but KiCad only
+/// treats a track as attached to a pad (for dragging a footprint with its tracks, and for editing)
+/// when it ends on the pad's anchor point. So every track end that lies on a pad of the net gets
+/// a short stub to the anchor. The stub is narrowed to fit inside the pad, so it adds no copper
+/// outside it.
+fn anchor_to_pads(
+    design: &Design,
+    poses: &[Pose],
+    shapes: &[PlacedShape],
+    route: &mut Route,
+    width: Nm,
+) {
+    let min_width = design.constraints.min_track_width;
+    let mut stubs: Vec<Track> = Vec::new();
+    for ((f, pose), shape) in design.footprints.iter().zip(poses).zip(shapes) {
+        for (pad, placed) in f.pads.iter().zip(&shape.pads) {
+            if pad.net.as_deref() != Some(route.net.as_str()) {
+                continue;
+            }
+            let anchor = pose.to_board(pad.offset);
+            let side = placed.rect.width().min(placed.rect.height());
+            let w = width.min(side).max(min_width);
+            let mut ends: Vec<(Point, u16)> = Vec::new();
+            for t in &route.tracks {
+                if !pad.layers.contains(&t.layer) {
+                    continue;
+                }
+                for e in [t.start, t.end] {
+                    if e != anchor
+                        && segment_polygon_distance(e, e, &placed.outline) <= 1.0
+                        && !ends.contains(&(e, t.layer))
+                    {
+                        ends.push((e, t.layer));
+                    }
+                }
+            }
+            for (e, layer) in ends {
+                stubs.push(Track {
+                    id: None,
+                    net: route.net.clone(),
+                    layer,
+                    start: e,
+                    end: anchor,
+                    width: w,
+                    locked: false,
+                });
+            }
+        }
+    }
+    route.tracks.extend(stubs);
+}
+
 /// Turn node chains into straight tracks and vias. Segments are split wherever another path of
 /// the net starts or ends, so every junction is a shared endpoint.
-fn to_route(
-    grid: &Grid,
-    layers: &[u16],
-    net: &str,
-    paths: &[Vec<u32>],
-    width: Nm,
-    via_diameter: Nm,
-    via_drill: Nm,
-) -> Route {
+fn to_route(grid: &Grid, layers: &[u16], net: &str, paths: &[Vec<u32>], kind: &Kind) -> Route {
     let junctions: Vec<u32> = paths.iter().flat_map(|p| [p[0], p[p.len() - 1]]).collect();
     let mut tracks = Vec::new();
     let mut via_cells: Vec<usize> = Vec::new();
@@ -1143,8 +1320,8 @@ fn to_route(
                         id: None,
                         net: net.into(),
                         position: grid.point(x1, y1),
-                        diameter: via_diameter,
-                        drill: via_drill,
+                        diameter: kind.via_diameter,
+                        drill: kind.via_drill,
                         locked: false,
                     });
                 }
@@ -1163,7 +1340,7 @@ fn to_route(
                     layer: layers[l1],
                     start: grid.point(sx, sy),
                     end: grid.point(x1, y1),
-                    width,
+                    width: kind.width,
                     locked: false,
                 });
                 start = i;
@@ -1193,20 +1370,20 @@ mod tests {
         let n = grid.nodes();
         Router {
             grid,
-            fixed: Static {
+            fixed: vec![Static {
                 track: vec![FREE; n],
                 no_via: vec![false; n],
-            },
-            disks: Disks {
+            }],
+            disks: vec![vec![Disks {
                 track_track: grid.disk(150_000.0),
                 track_via: Vec::new(),
                 via_track: Vec::new(),
                 via_via: Vec::new(),
-            },
+            }]],
             via_cost: 100.0,
-            vias_allowed: false,
-            use_track: vec![0; n],
-            use_via: vec![0; n],
+            vias_allowed: vec![false],
+            use_track: vec![vec![0; n]],
+            use_via: vec![vec![0; n]],
             history: vec![0.0; n],
             scratch: Scratch {
                 g: vec![0.0; n],
@@ -1232,13 +1409,15 @@ mod tests {
             nodes: vec![r.grid.node(0, 15, 2)],
         };
         let pending = [(1, &target)];
-        r.use_track[near as usize] = 1;
-        let (path, _) = r.search(0, &[far, near], &pending, None).unwrap();
+        r.use_track[0][near as usize] = 1;
+        let (path, _) = r.search(0, 0, &[far, near], &pending, None).unwrap();
         assert_eq!(path[0], far, "overlap is forbidden here");
         assert!(!path.contains(&near));
-        assert!(r.search(0, &[near], &pending, None).is_none());
+        assert!(r.search(0, 0, &[near], &pending, None).is_none());
         // With negotiation the taken node is allowed, but it has a price.
-        let (path, _) = r.search(0, &[far, near], &pending, Some(1_000.0)).unwrap();
+        let (path, _) = r
+            .search(0, 0, &[far, near], &pending, Some(1_000.0))
+            .unwrap();
         assert_eq!(path[0], far);
     }
 }

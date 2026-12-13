@@ -67,6 +67,10 @@ pub struct World<'a> {
     rect_outline: bool,
     /// Copper that will still be there after the run (locked, or impossible to remove).
     obstacles: Vec<CopperObstacle>,
+    /// Kept between footprints: the largest clearance any net demands.
+    pub clearance: Nm,
+    /// Least distance between courtyards.
+    pub gap: Nm,
 }
 
 impl<'a> World<'a> {
@@ -113,6 +117,8 @@ impl<'a> World<'a> {
             board,
             rect_outline,
             obstacles,
+            clearance: design.max_clearance(),
+            gap: design.constraints.courtyard_gap,
         };
         for (i, f) in design.footprints.iter().enumerate() {
             let part_nets = (0..world.nets.len())
@@ -189,25 +195,37 @@ impl<'a> World<'a> {
 
     /// Every rule that does not involve another footprint.
     pub fn legal_alone(&self, i: usize, shape: &PlacedShape) -> bool {
+        self.rejection(i, shape).is_none()
+    }
+
+    /// The first rule (not involving another footprint) that `shape` breaks, in words.
+    pub fn rejection(&self, i: usize, shape: &PlacedShape) -> Option<&'static str> {
         let f = &self.design.footprints[i];
         let c = &self.design.constraints;
         let outline = &self.design.board.outline;
         // Fast accept: everything, grown by the edge clearance, is inside.
         if !self.inside_outline(&shape.bounds.inflate(c.edge_clearance)) {
             if !polygon_strictly_inside(&shape.courtyard, outline) {
-                return false;
+                return Some("its courtyard is not inside the board outline");
+            }
+            // Room between the courtyard and the edge for silkscreen text.
+            if c.courtyard_gap > 0
+                && let Some(cy) = Rect::bounding(&shape.courtyard)
+                && !self.inside_outline(&cy.inflate(c.courtyard_gap / 2))
+            {
+                return Some("its courtyard is too close to the board edge");
             }
             if !shape
                 .pads
                 .iter()
                 .all(|p| self.inside_outline(&p.rect.inflate(c.edge_clearance)))
             {
-                return false;
+                return Some("a pad is outside the outline or too close to the board edge");
             }
         }
         for k in &self.design.board.keepouts {
             if k.no_components && polygons_intersect(&shape.courtyard, &k.polygon) {
-                return false;
+                return Some("its courtyard overlaps a no-components keep-out");
             }
             if k.no_copper
                 && shape.pads.iter().any(|p| {
@@ -215,7 +233,7 @@ impl<'a> World<'a> {
                         && polygons_intersect(&p.rect.to_polygon(), &k.polygon)
                 })
             {
-                return false;
+                return Some("a pad overlaps a no-copper keep-out (rule area or copper drawing)");
             }
         }
         if !self.obstacles.is_empty() {
@@ -223,13 +241,13 @@ impl<'a> World<'a> {
                 if self
                     .obstacles
                     .iter()
-                    .any(|o| pad_hits_copper(pad, &placed.rect, o, c.min_clearance))
+                    .any(|o| pad_hits_copper(pad, &placed.rect, o, self.clearance))
                 {
-                    return false;
+                    return Some("a pad is too close to locked copper");
                 }
             }
         }
-        true
+        None
     }
 
     pub fn pin(&self, state: &[State], part: usize, pad: usize) -> Point {
@@ -369,14 +387,14 @@ impl Occupancy {
     }
 
     /// True when `shape` conflicts with any inserted part other than `skip`.
-    pub fn conflicts(&self, shape: &PlacedShape, skip: usize, clearance: Nm) -> bool {
-        let (x0, x1, y0, y1) = self.range(&shape.bounds.inflate(clearance));
+    pub fn conflicts(&self, shape: &PlacedShape, skip: usize, clearance: Nm, gap: Nm) -> bool {
+        let (x0, x1, y0, y1) = self.range(&shape.bounds.inflate(clearance.max(gap)));
         for y in y0..=y1 {
             for x in x0..=x1 {
                 for &j in &self.cells[(y * self.nx + x) as usize] {
                     if j != skip
                         && let Some(other) = &self.shapes[j]
-                        && shapes_conflict(shape, other, clearance)
+                        && shapes_conflict(shape, other, clearance, gap)
                     {
                         return true;
                     }
