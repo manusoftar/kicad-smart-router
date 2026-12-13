@@ -9,6 +9,15 @@ vias** and replaces them; lock what you want to keep. `Config(placement=False)` 
 it is; `Config(routing=False)` only places. Dense boards take minutes and may stay incomplete:
 see `docs/research/09-phase6-findings.md`.
 
+Several boards drawn side by side in one file (separate closed outlines on `Edge.Cuts`) are
+optimized one by one; a component stays on its board, and nets reaching two boards are reported.
+Boards that are exact copies of each other (the same outline and the same schematic symbols, from a
+repeated hierarchical sheet, with locked parts in the same places) are calculated once and the result is
+copied, so they come out identical and the work is not repeated.
+
+Tracks follow your **netclasses** (width, clearance, via size per net). Set them in KiCad's Board
+Setup before running, e.g. wider classes for power and ground nets.
+
 ## Architecture (decided in Phase 1, see `docs/00-architecture-report.md`)
 
 ```
@@ -34,6 +43,8 @@ claims it **and** an independent verifier agrees; locked items are never changed
 ## Install the KiCad button
 
 **From a package** (`dist/`, built with `python3 scripts/package.py`; no Rust needed to install):
+
+Each package has two build numbers, in its file name and at the bottom right of the plugin window: **Interface** (Python) and **Engine** (Rust). Each rises only when its own code changes (`packaging/versions.json`), so the window tells you which build you are really running. If the engine does not match the package, the window says `WRONG ENGINE`.
 Windows: extract the `.zip` and run `install.cmd`, or copy `kicad_smart_router` into
 `Documents\KiCad\10.0\plugins`. Linux: `./install.sh`.
 
