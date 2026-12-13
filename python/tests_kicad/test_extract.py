@@ -41,3 +41,11 @@ def test_every_pad_has_a_local_position_and_polygon(session):
     assert len(pads) >= 300
     assert all(p.shape.kind in ("polygon", "circle") for p in pads)
     assert any(p.net for p in pads) and any(p.drill for p in pads)
+
+
+def test_every_footprint_has_its_library_name(session):
+    from kicad_adapter.extract import extract_design
+
+    ex = extract_design(session.board)
+    assert len(ex.footprint_names) == len(ex.design.footprints)
+    assert ex.footprint_names[ex.design.footprints[0].id].count(":") == 1

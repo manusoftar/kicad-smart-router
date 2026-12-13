@@ -10,9 +10,10 @@ from kipy.proto.board.board_types_pb2 import BoardLayer
 
 import pcb_optimizer as po
 
+from . import version
 from .apply import DISCLAIMER, ApplyDrcRegression
 from .session import connect
-from .workflow import Options, apply_plan, describe, make_plan
+from .workflow import Options, apply_plan, board_parts, describe, make_plan
 
 TITLE = "KiCad Smart Router"
 
@@ -37,6 +38,8 @@ class Window(wx.Frame):
         self.layers = copper
         self.layer = wx.Choice(panel, choices=[board.get_layer_name(x) for x in copper])
         self.layer.SetSelection(0)
+        self.gap = wx.SpinCtrlDouble(panel, min=0, max=10, initial=1.0, inc=0.5)
+        self.gap.SetDigits(1)
         self.drc = wx.CheckBox(
             panel, label="After applying, run KiCad's DRC and undo if it finds new errors")
         self.place.SetValue(True)
@@ -48,6 +51,8 @@ class Window(wx.Frame):
             "Before pressing Run, LOCK in KiCad everything that must stay where it is: above all "
             "connectors, switches, LEDs and anything that has to match an enclosure. The engine "
             "knows nothing about them and will move them if that shortens the wiring.\n\n"
+            "When routing, every track and via that is not locked is removed and routed again; "
+            "lock the ones you want to keep.\n\n"
             "Nothing is changed until you press Apply.")
         self.status = wx.StaticText(panel, label="Ready")
         self.gauge = wx.Gauge(panel)
@@ -60,6 +65,26 @@ class Window(wx.Frame):
         layer_row = wx.BoxSizer(wx.HORIZONTAL)
         layer_row.Add(self.single, 0, wx.ALIGN_CENTER_VERTICAL)
         layer_row.Add(self.layer, 0, wx.LEFT, 6)
+        gap_row = wx.BoxSizer(wx.HORIZONTAL)
+        gap_row.Add(wx.StaticText(panel, label="Minimum gap between components (mm):"), 0,
+                    wx.ALIGN_CENTER_VERTICAL)
+        gap_row.Add(self.gap, 0, wx.LEFT, 6)
+        try:
+            self.version_text = version.line(po.engine_version()["engine_version"])
+        except Exception as e:  # noqa: BLE001  (the window must open even without a working engine)
+            self.version_text = f"{version.without_engine()} ({type(e).__name__})"
+        self.version_label = wx.StaticText(panel, label=self.version_text)
+        self.version_label.SetForegroundColour(wx.Colour(110, 110, 110))
+        self.parts = []
+        self.board_choice = wx.Choice(panel, choices=[])
+        self.show_button = wx.Button(panel, label="Select it in KiCad")
+        self.show_button.Disable()
+        self.board_choice.Disable()
+        show_row = wx.BoxSizer(wx.HORIZONTAL)
+        show_row.Add(wx.StaticText(panel, label="Board of the report:"), 0,
+                     wx.ALIGN_CENTER_VERTICAL)
+        show_row.Add(self.board_choice, 1, wx.LEFT, 6)
+        show_row.Add(self.show_button, 0, wx.LEFT, 6)
         buttons = wx.BoxSizer(wx.HORIZONTAL)
         buttons.Add(self.run_button)
         buttons.Add(self.cancel_button, 0, wx.LEFT, 8)
@@ -72,24 +97,28 @@ class Window(wx.Frame):
         for item in (self.place, self.route):
             root.Add(item, 0, wx.LEFT | wx.TOP, 10)
         root.Add(layer_row, 0, wx.LEFT | wx.TOP, 10)
+        root.Add(gap_row, 0, wx.LEFT | wx.TOP, 10)
         root.Add(self.drc, 0, wx.LEFT | wx.TOP, 10)
         root.Add(self.output, 1, everything, 10)
+        root.Add(show_row, 0, everything, 10)
         root.Add(self.status, 0, everything, 10)
         root.Add(self.gauge, 0, everything, 10)
         root.Add(buttons, 0, wx.EXPAND | wx.ALL, 10)
+        root.Add(self.version_label, 0, wx.ALIGN_RIGHT | wx.RIGHT | wx.BOTTOM, 10)
         panel.SetSizer(root)
 
         self.run_button.Bind(wx.EVT_BUTTON, self.on_run)
         self.cancel_button.Bind(wx.EVT_BUTTON, lambda _e: self.cancel.set())
         self.apply_button.Bind(wx.EVT_BUTTON, self.on_apply)
+        self.show_button.Bind(wx.EVT_BUTTON, self.on_show)
         self.Bind(wx.EVT_CLOSE, self.on_close)
 
     def options(self) -> Options:
         layer = self.layers[self.layer.GetSelection()] if self.single.GetValue() else None
-        return Options(self.place.GetValue(), self.route.GetValue(), layer)
+        return Options(self.place.GetValue(), self.route.GetValue(), layer, self.gap.GetValue())
 
     def busy(self, running: bool) -> None:
-        for item in (self.run_button, self.place, self.route, self.single, self.layer):
+        for item in (self.run_button, self.place, self.route, self.single, self.layer, self.gap):
             item.Enable(not running)
         self.cancel_button.Enable(running)
         self.apply_button.Enable(not running and self.plan is not None and self.plan.can_apply)
@@ -126,10 +155,33 @@ class Window(wx.Frame):
 
     def finished(self, plan, text: str) -> None:
         self.plan = plan
-        self.output.SetValue(text)
+        self.fill_boards(plan)
+        self.output.SetValue(f"{self.version_text}\n\n{text}")
         self.status.SetLabel("Ready")
         self.gauge.SetValue(0)
         self.busy(False)
+
+    def fill_boards(self, plan) -> None:
+        """List the boards of the report so each number can be found in the PCB editor."""
+        self.parts = board_parts(plan.extraction) if plan is not None else []
+        many = len(self.parts) > 1
+        self.board_choice.Set([name for name, _ in self.parts])
+        if self.parts:
+            self.board_choice.SetSelection(0)
+        self.board_choice.Enable(many)
+        self.show_button.Enable(many)
+
+    def on_show(self, _event) -> None:
+        at = self.board_choice.GetSelection()
+        if at < 0 or at >= len(self.parts):
+            return
+        name, items = self.parts[at]
+        try:
+            self.board.clear_selection()
+            self.board.add_to_selection(items)
+            self.status.SetLabel(f"{name}: its {len(items)} part(s) are selected in KiCad")
+        except Exception as e:  # noqa: BLE001
+            self.status.SetLabel(f"Could not select in KiCad: {e}")
 
     def ask(self, message: str, title: str) -> bool:
         with wx.MessageDialog(self, message, title,

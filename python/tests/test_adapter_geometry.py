@@ -47,7 +47,7 @@ def test_open_outline_is_an_error_not_a_guess():
 
 
 def test_gap_larger_than_tolerance_does_not_join():
-    gap = 5_000  # 5 um
+    gap = 50_000  # 50 um, beyond the 10 um tolerance
     s = [("line", (0, 0), (10 * MM, 0)), ("line", (10 * MM + gap, 0), (10 * MM, 10 * MM)),
          ("line", (10 * MM, 10 * MM), (0, 0))]
     with pytest.raises(OutlineError):
@@ -113,3 +113,60 @@ def test_drc_gate_depends_on_what_the_result_declares():
     shorted = DrcReport({"clearance": 3}, 10, {"clearance": 3})
     assert shorted.regressions_vs(before, errors_only=True, unrouted_expected=True) == {
         "clearance": 2}
+
+
+def test_outline_accepts_bezier_curves_and_invisible_gaps():
+    from kicad_adapter.outline import split_outline
+
+    mm = 1_000_000
+    items = [
+        ("line", (0, 0), (20 * mm, 0)),
+        # Starts 5 um away from where the previous edge ends.
+        ("line", (20 * mm + 5_000, 0), (20 * mm, 10 * mm)),
+        ("bezier", (20 * mm, 10 * mm), (15 * mm, 15 * mm), (5 * mm, 15 * mm), (0, 10 * mm)),
+        ("line", (0, 10 * mm), (0, 0)),
+    ]
+    outer, inner = split_outline(items)
+    assert inner == []
+    assert max(y for _, y in outer) == pytest.approx(13.75 * mm, abs=20_000)
+
+
+def test_outline_gap_is_reported_in_millimetres():
+    from kicad_adapter.outline import OutlineError, split_outline
+
+    mm = 1_000_000
+    with pytest.raises(OutlineError, match=r"gap between .*mm"):
+        split_outline([("line", (0, 0), (10 * mm, 0)), ("line", (10 * mm, 0), (10 * mm, 10 * mm))])
+
+
+def test_unfilled_drawing_blocks_its_line_not_its_inside():
+    from kicad_adapter.outline import item_path, stroke_quad
+
+    mm = 1_000_000
+    path = item_path(("rect", (0, 0), (20 * mm, 10 * mm)))
+    assert len(path) == 5 and path[0] == path[-1]
+    quads = [stroke_quad(a, b, mm // 2) for a, b in zip(path, path[1:])]
+    assert set(quads[0]) == {(-mm // 2, -mm // 2), (20 * mm + mm // 2, -mm // 2),
+                             (20 * mm + mm // 2, mm // 2), (-mm // 2, mm // 2)}
+    # The middle of the rectangle is in none of the strips.
+    assert not any(min(x for x, _ in q) < 10 * mm < max(x for x, _ in q)
+                   and min(y for _, y in q) < 5 * mm < max(y for _, y in q) for q in quads)
+
+
+def test_contains_tells_a_hole_from_a_second_board():
+    from kicad_adapter.outline import contains
+
+    square = [(0, 0), (100, 0), (100, 100), (0, 100)]
+    assert contains(square, (50, 50))
+    assert not contains(square, (150, 50))
+
+
+def test_boards_are_numbered_as_they_are_read_on_screen():
+    from kicad_adapter.outline import reading_order
+
+    def box(x, y, size=100):
+        return [(x, y), (x + size, y), (x + size, y + size), (x, y + size)]
+
+    # file order: bottom-right, top-left, top-right, bottom-left (tops differ a little in a row)
+    outlines = [box(200, 150), box(0, 0), box(200, 10), box(0, 160)]
+    assert reading_order(outlines) == [1, 2, 3, 0]

@@ -11,6 +11,7 @@ from typing import Callable, List, Optional
 
 import pcb_optimizer as po
 
+from . import multiboard
 from .apply import ApplyResult, ApplySummary, apply_solution, summarize
 from .extract import Extraction, extract_design
 
@@ -23,6 +24,10 @@ class Options:
     routing: bool = True
     #: Copper layer id of a single-sided board; ``None`` = use all copper layers.
     single_sided_layer: Optional[int] = None
+    #: Least distance between component courtyards, in mm (room for silkscreen and hands).
+    component_gap_mm: float = 1.0
+    #: Boards that are exact copies of each other are calculated once and copied.
+    reuse_identical: bool = True
 
 
 @dataclass
@@ -34,6 +39,13 @@ class Plan:
     @property
     def can_apply(self) -> bool:
         return self.solution.status in ("complete", "incomplete") and not self.summary.is_noop
+
+
+def board_parts(extraction: Extraction):
+    """``[(board label, [KiCad footprints on it])]``, in the numbering the report uses."""
+    designs, _outside = multiboard.split(extraction.design, extraction.boards)
+    return [(multiboard.label(i, d), [extraction.footprints[f.id] for f in d.footprints])
+            for i, d in enumerate(designs)]
 
 
 def make_plan(board, options: Options,
@@ -49,9 +61,25 @@ def make_plan(board, options: Options,
         mode = po.BoardMode.single_sided(options.single_sided_layer,
                                          "front" if back_copper else "back")
     extraction = extract_design(board, mode=mode)
+    extraction.design.constraints.courtyard_gap = round(options.component_gap_mm * 1_000_000)
     config = po.Config(seed=1, placement=options.placement, routing=options.routing)
-    solution = po.Optimizer(config).optimize(extraction.design, on_progress=on_progress,
-                                             cancel=cancel)
+    optimizer = po.Optimizer(config)
+    boards = extraction.boards
+    if len(boards) <= 1:
+        solution = optimizer.optimize(extraction.design, on_progress=on_progress, cancel=cancel)
+    else:
+        def one(design, index):
+            def progress(stage, fraction, message):
+                if on_progress:
+                    on_progress(stage, fraction, f"board {index + 1} of {len(boards)}, {message}")
+
+            return optimizer.optimize(design, on_progress=progress, cancel=cancel)
+
+        identity = (multiboard.Identity(extraction.symbol_keys, extraction.pad_numbers,
+                                        extraction.footprint_names)
+                    if options.reuse_identical else None)
+        solution = multiboard.optimize(extraction.design, boards, one,
+                                       remove_stray=options.routing, identity=identity)
     return Plan(extraction, solution, summarize(extraction, solution))
 
 
@@ -64,6 +92,11 @@ def describe(plan: Plan) -> str:
         "invalid": "INVALID result: it breaks a design rule and will not be applied.",
     }.get(sol.status, f"Status: {sol.status}")
     lines: List[str] = [headline, "", "If applied: " + plan.summary.text()]
+    s = plan.summary
+    if s.tracks_removed or s.vias_removed:
+        lines += ["", "Every track and via that is NOT locked is removed and routed again, so old "
+                  "routing never gets in the way. To keep some, lock them in KiCad (select, press "
+                  "L) and press Run again."]
     if sol.unrouted:
         lines += ["", f"Not routed ({len(sol.unrouted)} net(s)):"]
         lines += [f"  {u.net}: {u.reason}" for u in sol.unrouted[:MAX_LISTED]]

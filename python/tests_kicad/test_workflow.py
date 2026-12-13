@@ -35,3 +35,16 @@ def test_nothing_to_do_is_refused(session):
 
     with pytest.raises(ValueError, match="placement, routing"):
         make_plan(session.board, Options(placement=False, routing=False))
+
+
+def test_each_board_of_the_report_can_be_selected_in_kicad(session):
+    from kicad_adapter.extract import extract_design
+    from kicad_adapter.workflow import board_parts
+
+    parts = board_parts(extract_design(session.board))
+    assert parts and parts[0][0].startswith("board 1")
+    items = parts[0][1]
+    session.board.clear_selection()
+    session.board.add_to_selection(items)
+    assert len(session.board.get_selection()) == len(items)
+    session.board.clear_selection()

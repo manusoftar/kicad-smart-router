@@ -7,6 +7,7 @@ Input items are plain tuples so this module is unit-testable without KiCad:
     ("rect",   (x1, y1), (x2, y2))
     ("circle", (cx, cy), (px, py))               centre, a point on the circle
     ("poly",   [(x, y), ...])
+    ("bezier", start, control1, control2, end)   cubic curve
 
 Arcs and circles are replaced by chords no more than ``MAX_SAGITTA`` nm from the true curve.
 """
@@ -18,7 +19,7 @@ from typing import List, Sequence, Tuple
 
 Pt = Tuple[int, int]
 MAX_SAGITTA = 10_000  # 10 um chord error
-JOIN_TOL = 1_000  # endpoints closer than 1 um count as joined
+JOIN_TOL = 10_000  # endpoints closer than 10 um count as joined: such gaps are invisible in KiCad
 
 
 class OutlineError(ValueError):
@@ -71,6 +72,62 @@ def circle_points(center: Pt, on_circle: Pt) -> List[Pt]:
     ]
 
 
+def bezier_points(p0: Pt, p1: Pt, p2: Pt, p3: Pt) -> List[Pt]:
+    """Polyline along a cubic Bezier curve, including both endpoints."""
+    # Enough pieces for MAX_SAGITTA, from the bound on the curve's second derivative.
+    bend = max(math.hypot(a[0] - 2 * b[0] + c[0], a[1] - 2 * b[1] + c[1])
+               for a, b, c in ((p0, p1, p2), (p1, p2, p3)))
+    n = max(1, math.ceil(math.sqrt(0.75 * bend / MAX_SAGITTA)))
+    pts = [p0]
+    for i in range(1, n):
+        t = i / n
+        w = ((1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t**3)
+        pts.append((round(sum(k * p[0] for k, p in zip(w, (p0, p1, p2, p3)))),
+                    round(sum(k * p[1] for k, p in zip(w, (p0, p1, p2, p3))))))
+    pts.append(p3)
+    return pts
+
+
+def item_path(item: tuple) -> List[Pt]:
+    """The line one item draws, as a polyline (closed shapes repeat their first point)."""
+    kind = item[0]
+    if kind == "line":
+        return [item[1], item[2]]
+    if kind == "arc":
+        return arc_points(item[1], item[2], item[3])
+    if kind == "bezier":
+        return bezier_points(*item[1:5])
+    if kind == "rect":
+        (x1, y1), (x2, y2) = item[1], item[2]
+        return [(x1, y1), (x2, y1), (x2, y2), (x1, y2), (x1, y1)]
+    pts = circle_points(item[1], item[2]) if kind == "circle" else list(item[1])
+    return pts + pts[:1]
+
+
+def stroke_quad(a: Pt, b: Pt, half: int) -> List[Pt]:
+    """Rectangle covering everything within ``half`` of the segment (square ends)."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = math.hypot(dx, dy)
+    ux, uy = (dx / length, dy / length) if length else (1.0, 0.0)
+    corners = ((a, -ux - uy, -uy + ux), (b, ux - uy, uy + ux),
+               (b, ux + uy, uy - ux), (a, -ux + uy, -uy - ux))
+    return [(round(p[0] + half * x), round(p[1] + half * y)) for p, x, y in corners]
+
+
+def contains(polygon: Sequence[Pt], point: Pt) -> bool:
+    """``point`` lies inside ``polygon`` (even-odd rule; the boundary may count either way)."""
+    x, y = point
+    inside = False
+    for (ax, ay), (bx, by) in zip(polygon, list(polygon[1:]) + [polygon[0]]):
+        if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
+            inside = not inside
+    return inside
+
+
+def _mm(p: Pt) -> str:
+    return f"({p[0] / 1e6:.3f}, {p[1] / 1e6:.3f}) mm"
+
+
 def _near(a: Pt, b: Pt) -> bool:
     return abs(a[0] - b[0]) <= JOIN_TOL and abs(a[1] - b[1]) <= JOIN_TOL
 
@@ -86,6 +143,8 @@ def assemble_loops(items: Sequence[tuple]) -> List[List[Pt]]:
             chains.append([it[1], it[2]])
         elif kind == "arc":
             chains.append(arc_points(it[1], it[2], it[3]))
+        elif kind == "bezier":
+            chains.append(bezier_points(*it[1:5]))
         elif kind == "rect":
             (x1, y1), (x2, y2) = it[1], it[2]
             loops.append([(x1, y1), (x2, y1), (x2, y2), (x1, y2)])
@@ -116,7 +175,8 @@ def assemble_loops(items: Sequence[tuple]) -> List[List[Pt]]:
                 progress = True
                 break
         if not _near(chain[0], chain[-1]):
-            raise OutlineError(f"open outline chain starting at {chain[0]} ending at {chain[-1]}")
+            raise OutlineError("open outline: there is a gap between "
+                               f"{_mm(chain[0])} and {_mm(chain[-1])}")
         loops.append(chain[:-1])
     return [lp for lp in loops if len(lp) >= 3]
 
@@ -128,3 +188,19 @@ def split_outline(items: Sequence[tuple]) -> Tuple[List[Pt], List[List[Pt]]]:
         raise OutlineError("no closed loop found")
     loops.sort(key=lambda lp: abs(area2(lp)), reverse=True)
     return loops[0], loops[1:]
+
+
+def reading_order(outlines: Sequence[Sequence[Pt]]) -> List[int]:
+    """Indices of ``outlines`` as one reads them on screen: row by row from the top, each row
+    from left to right. Boards whose tops are within half a board height share a row."""
+    boxes = [(min(x for x, _ in o), min(y for _, y in o), max(y for _, y in o)) for o in outlines]
+    rows: List[List[int]] = []
+    for i in sorted(range(len(boxes)), key=lambda i: boxes[i][1]):
+        for row in rows:
+            top, height = boxes[row[0]][1], boxes[row[0]][2] - boxes[row[0]][1]
+            if boxes[i][1] - top < height / 2:
+                row.append(i)
+                break
+        else:
+            rows.append([i])
+    return [i for row in rows for i in sorted(row, key=lambda i: boxes[i][0])]
