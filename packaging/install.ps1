@@ -11,11 +11,43 @@ if (-not (Test-Path (Join-Path $source 'plugin.json'))) {
     throw "Plugin files not found next to this script. Extract the whole .zip first, then run it."
 }
 if (Test-Path $target) {
-    if (-not (Test-Path (Join-Path $target 'plugin.json'))) {
-        throw "$target exists and is not a plugin. Not touching it."
+    # Ours if it still has any of our files: an earlier install that failed halfway leaves a
+    # folder without plugin.json, and that must not block the next one.
+    $ours = 'plugin.json', 'run.py', 'pcb_optimizer', 'kicad_adapter' |
+        Where-Object { Test-Path (Join-Path $target $_) }
+    $items = @(Get-ChildItem -Force $target)
+    if (-not $ours -and $items.Count -gt 0) {
+        $names = ($items | Select-Object -First 8 | ForEach-Object { $_.Name }) -join ', '
+        throw "$target exists and does not look like this plugin (it contains: $names). Not touching it. Delete or rename that folder yourself and run this again."
     }
-    try { Remove-Item -Recurse -Force $target }
-    catch { throw "Cannot replace the old version. Close KiCad completely and try again. ($_)" }
+    # A plugin window that is still open (or stuck in the background) holds its own files. Only
+    # processes started from this plugin's folder are closed, never KiCad itself.
+    $leftovers = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine.Contains($target) -and $_.ProcessId -ne $PID })
+    foreach ($p in $leftovers) {
+        Write-Host "Closing a running copy of the old plugin (process $($p.ProcessId), $($p.Name))..."
+        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    if ($leftovers.Count -gt 0) { Start-Sleep -Seconds 2 }
+    $removed = $false
+    for ($try = 1; $try -le 5 -and -not $removed; $try++) {
+        try { Remove-Item -Recurse -Force $target -ErrorAction Stop; $removed = $true }
+        catch { Start-Sleep -Seconds 2 }
+    }
+    if (-not $removed) {
+        # Last resort: move the old folder out of the plugins folder (KiCad would load a copy that
+        # stays there as a second plugin). It can be deleted later.
+        $old = Join-Path $env:TEMP ('kicad_smart_router.old-' + (Get-Date -Format 'yyyyMMddHHmmss'))
+        try {
+            Move-Item -Path $target -Destination $old -ErrorAction Stop
+            $removed = $true
+            Write-Host "The old version was still in use, so it was moved to $old. Delete it when you can."
+        }
+        catch { }
+    }
+    if (-not $removed) {
+        throw "Cannot replace the old version: something is still using it. Close KiCad completely (check Task Manager for kicad.exe, pythonw.exe and python.exe), wait for OneDrive to finish syncing, and run this again. If it keeps failing, restart Windows and run it first thing."
+    }
 }
 New-Item -ItemType Directory -Force $plugins | Out-Null
 Copy-Item -Recurse $source $target

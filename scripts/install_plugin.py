@@ -49,8 +49,11 @@ def build_engine() -> Path:
 def install(dest: Path, engine: Path) -> Path:
     plugin = dest / NAME
     if plugin.exists():
-        if not (plugin / "plugin.json").is_file():
-            raise SystemExit(f"{plugin} exists and is not a plugin; not touching it")
+        ours = any((plugin / n).exists()
+                   for n in ("plugin.json", "run.py", "pcb_optimizer", "kicad_adapter"))
+        if not ours and any(plugin.iterdir()):
+            raise SystemExit(f"{plugin} exists and does not look like this plugin; not touching it"
+                             f" (it contains: {', '.join(sorted(p.name for p in plugin.iterdir())[:8])})")
         try:
             shutil.rmtree(plugin)
         except PermissionError as e:
@@ -59,7 +62,27 @@ def install(dest: Path, engine: Path) -> Path:
     return plugin
 
 
-def copy_plugin(folder: Path, engine: Path, exe: str) -> None:
+def build_stamp(ui_build: str = "dev", engine_build: str = "dev") -> str:
+    """Contents of ``kicad_adapter/_build.py``: what :mod:`kicad_adapter.version` shows."""
+    import datetime
+    import re
+
+    version = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.MULTILINE)[1]
+    try:
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True,
+                                capture_output=True, check=True).stdout.strip()
+        dirty = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, text=True,
+                               capture_output=True, check=True).stdout.strip()
+        commit += "+changes" if dirty else ""
+    except (OSError, subprocess.CalledProcessError):
+        commit = ""
+    built = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    return (f"VERSION = {version!r}\nUI_BUILD = {ui_build!r}\nENGINE_BUILD = {engine_build!r}\n"
+            f"BUILT = {built!r}\nCOMMIT = {commit!r}\n")
+
+
+def copy_plugin(folder: Path, engine: Path, exe: str, ui_build: str = "dev",
+                engine_build: str = "dev") -> None:
     """Assemble a complete plugin folder around ``engine``."""
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "bin")
     shutil.copytree(ROOT / "plugin", folder, ignore=ignore)
@@ -67,6 +90,7 @@ def copy_plugin(folder: Path, engine: Path, exe: str) -> None:
         shutil.copytree(ROOT / "python" / package, folder / package, ignore=ignore)
     (folder / "pcb_optimizer" / "bin").mkdir()
     shutil.copy2(engine, folder / "pcb_optimizer" / "bin" / exe)
+    (folder / "kicad_adapter" / "_build.py").write_text(build_stamp(ui_build, engine_build), encoding="utf-8")
 
 
 def main() -> int:

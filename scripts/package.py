@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -38,22 +39,62 @@ def version() -> str:
     return re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.MULTILINE)[1]
 
 
-def build_engine(target: str, exe: str) -> Path:
+VERSIONS_FILE = ROOT / "packaging" / "versions.json"
+#: What each build number covers. A number rises only when the files it covers change.
+COVERS = {
+    "engine": ["crates", "Cargo.toml", "Cargo.lock"],
+    "interface": ["python/pcb_optimizer", "python/kicad_adapter", "plugin"],
+}
+SKIPPED = {"__pycache__", "bin", "target", "_build.py"}
+
+
+def digest(paths: list[str]) -> str:
+    h = hashlib.sha256()
+    for name in paths:
+        root = ROOT / name
+        files = [root] if root.is_file() else sorted(root.rglob("*"))
+        for f in files:
+            if f.is_file() and not SKIPPED & set(f.relative_to(ROOT).parts) \
+                    and f.suffix != ".pyc":
+                h.update(f.relative_to(ROOT).as_posix().encode())
+                h.update(f.read_bytes())
+    return h.hexdigest()
+
+
+def build_numbers() -> dict[str, str]:
+    """``{"engine": "3", "interface": "5"}``; a number rises only when its files changed."""
+    state = json.loads(VERSIONS_FILE.read_text()) if VERSIONS_FILE.exists() else {}
+    for part, paths in COVERS.items():
+        now = digest(paths)
+        entry = state.setdefault(part, {"build": 0, "digest": ""})
+        if entry["digest"] != now:
+            entry["build"] += 1
+            entry["digest"] = now
+    VERSIONS_FILE.write_text(json.dumps(state, indent=2) + "\n")
+    return {part: str(state[part]["build"]) for part in COVERS}
+
+
+def build_engine(target: str, exe: str, build: str) -> Path:
+    """Compile the engine with ``build`` stamped into its version string."""
     subprocess.run(["cargo", "build", "--release", "-p", "pcb-cli", "--target", target],
-                   cwd=ROOT, check=True)
+                   cwd=ROOT, check=True, env={**os.environ, "KSR_BUILD": build})
     base = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
     return base / target / "release" / exe
 
 
-def package(platform: str, engine: Path, dist: Path) -> Path:
+def package(platform: str, engine: Path, dist: Path, builds: dict[str, str]) -> Path:
     _, exe, installers = PLATFORMS[platform]
-    stem = f"kicad-smart-router-{version()}-{platform}-x64"
+    stem = f"kicad-smart-router-{version()}-ui{builds['interface']}-eng{builds['engine']}-{platform}-x64"
     dist.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp) / stem
-        copy_plugin(folder / NAME, engine, exe)
+        copy_plugin(folder / NAME, engine, exe, builds["interface"], builds["engine"])
         for name in [*installers, "README.txt"]:
             shutil.copy2(ROOT / "packaging" / name, folder / name)
+        # The same content, ready to copy: dist/unpacked/<platform>/ (no need to extract the archive).
+        unpacked = dist / "unpacked" / platform
+        shutil.rmtree(unpacked, ignore_errors=True)
+        shutil.copytree(folder, unpacked)
         files = sorted(p for p in folder.rglob("*") if p.is_file())
         if platform == "windows":
             out = dist / f"{stem}.zip"
@@ -84,12 +125,14 @@ def main() -> int:
     chosen = args.platforms or list(PLATFORMS)
     if args.engine and len(chosen) != 1:
         raise SystemExit("--engine needs exactly one platform")
+    builds = build_numbers()
+    print(f"interface build {builds['interface']}, engine build {builds['engine']}")
     for platform in chosen:
         target, exe, _ = PLATFORMS[platform]
-        engine = args.engine or build_engine(target, exe)
+        engine = args.engine or build_engine(target, exe, builds["engine"])
         if not engine.is_file():
             raise SystemExit(f"engine not found: {engine}")
-        print(package(platform, engine, args.dist))
+        print(package(platform, engine, args.dist, builds))
     return 0
 
 
