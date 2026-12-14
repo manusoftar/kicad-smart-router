@@ -11,7 +11,7 @@ cargo build -p pcb-cli
 
 if [ ! -x .venv/bin/python ]; then
   python3 -m venv .venv
-  .venv/bin/pip install -q -e "python[dev]"
+  .venv/bin/pip install -q -e "python[dev,kicad]"
 fi
 .venv/bin/ruff check python scripts plugin
 .venv/bin/python -m pytest python/tests -q

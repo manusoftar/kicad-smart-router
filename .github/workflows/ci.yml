@@ -41,7 +41,7 @@ jobs:
       - name: Python lint and tests (against the release sidecar)
         shell: bash
         run: |
-          python -m pip install -e "python[dev]"
+          python -m pip install -e "python[dev,kicad]"
           ruff check python scripts plugin
           python -m pytest python/tests -q
 
